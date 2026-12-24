@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "0.1.1",
+  "description": "MoliSync entry module.",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {}
+}

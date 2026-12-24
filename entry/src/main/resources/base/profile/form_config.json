@@ -1,0 +1,24 @@
+{
+  "forms": [
+    {
+      "name": "task_card",
+      "displayName": "$string:widget_display_name",
+      "description": "$string:widget_desc",
+      "src": "./ets/widget/pages/TaskWidgetCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "renderingMode": "autoColor",
+      "isDefault": true,
+      "updateEnabled": false,
+      "updateDuration": 0,
+      "defaultDimension": "2*2",
+      "supportDimensions": ["2*2", "2*4"],
+      "formConfigAbility": "ability://EntryAbility",
+      "isDynamic": true,
+      "metadata": []
+    }
+  ]
+}

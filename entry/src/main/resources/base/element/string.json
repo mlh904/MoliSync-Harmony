@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "茉莉同步 MoliSync"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "茉莉同步 · OpenList 手机同步工具"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "茉莉同步"
+    },
+    {
+      "name": "widget_display_name",
+      "value": "茉莉同步 · 任务卡片"
+    },
+    {
+      "name": "widget_desc",
+      "value": "显示当前同步进度与全部同步任务；右下角可手动刷新"
+    },
+    {
+      "name": "EntryFormAbility_label",
+      "value": "茉莉同步任务卡片"
+    },
+    {
+      "name": "EntryFormAbility_desc",
+      "value": "茉莉同步 桌面服务卡片"
+    }
+  ]
+}

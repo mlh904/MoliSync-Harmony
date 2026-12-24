@@ -1,0 +1,7 @@
+{
+  "color": [
+    { "name": "start_window_background", "value": "#0E1116" },
+    { "name": "app_glass_highlight", "value": "#6693B4FF" },
+    { "name": "app_dock_glow", "value": "#55A8C0FF" }
+  ]
+}
