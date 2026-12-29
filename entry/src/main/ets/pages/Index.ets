@@ -1,4 +1,4 @@
-// 茉莉同步 MoliSync · 根页面：官方 HDS 底部页签 HdsTabs（沉浸光感材质 systemMaterialEffect）。
+// Moli List · 根页面：官方 HDS 底部页签 HdsTabs（沉浸光感材质 systemMaterialEffect）。
 // 选中态只靠「填充图标 + 主题色 + 加粗文字」；不画胶囊/药丸底色或滑动形变块。
 // 手指滑动高光 / 松手平滑消退 = 官方沉浸光感材质内置（lightColor 用明亮通透浅色），绝不自绘暗色团。
 // + 按压缩放 / 切页弹跳 / 轻触觉 + 全屏子页（overlay）。
@@ -18,6 +18,7 @@ import { FormConfigPage } from '../ui/FormConfigPage';
 import { pressScaleFor } from '../model/ImmersiveModel';
 import { tapHaptic } from '../ui/Immersive';
 import { SyncTask } from '../model/Models';
+import { PRIVACY_POLICY_VERSION, PRIVACY_CONSENT_SUMMARY, PRIVACY_CONTACT_EMAIL, needsPrivacyConsent } from '../model/PrivacyModel';
 import { ServerInProgressProbe } from '../sync/ServerProgress';
 import { confirmServerInProgress } from '../ui/RunGuard';
 import { NOTIFY_ACTION_PAUSE, NOTIFY_ACTION_STOP, PAUSE_CONFIRM_TITLE, PAUSE_CONFIRM_MESSAGE,
@@ -41,6 +42,8 @@ struct Index {
   @State overlayArg: string = '';
   @State backOverlay: string = '';
   @State ready: boolean = false;
+  // 第二十轮：首次启动隐私说明弹窗（同意前不联网不收集）。
+  @State showPrivacy: boolean = false;
   // Dock 互动状态（只影响 Dock 自己，不碰页面列表）
   @State dockPressed: number = -1;
   @State bounceTick: number = 0;
@@ -55,6 +58,21 @@ struct Index {
       // 把设置同步到 AppStorage（设置页保存时也会写这两项）
       AppStorage.setOrCreate<boolean>('msMotionEnabled', runtime.store.settings.motionEnabled);
       AppStorage.setOrCreate<boolean>('msHapticEnabled', runtime.store.settings.hapticEnabled);
+      // 第二十轮：首次启动隐私说明 —— 未同意前：不调用 onAppLaunch（不弹系统授权）、不联网
+      // （refreshAllTaskProgress / 卡片/通知的自动联网入口），只显示隐私弹窗。
+      if (needsPrivacyConsent(runtime.store.privacyConsentVersion)) {
+        this.showPrivacy = true;
+        this.ready = true;
+        bumpRevision();
+        return;
+      }
+      runtime.markPrivacyConsented(runtime.store.privacyConsentVersion);
+      this.startAfterPrivacyConsent();
+    }).catch(() => { this.ready = true; bumpRevision(); });
+  }
+
+  // 同意（或已同意）之后才开始的启动流程：恢复打开记录 / 卡片请求 / 通知授权 / 服务器对账。
+  private startAfterPrivacyConsent(): void {
       this.ready = true;
       bumpRevision();
       const openId = AppStorage.get<string>('msOpenRecordId');
@@ -73,7 +91,25 @@ struct Index {
       runtime.onAppLaunch().catch(() => {});
       // 第七轮：打开 App 就主动向 OpenList 查询复制任务进度（重开重建/按路径找回）。
       runtime.refreshAllTaskProgress().catch(() => {});
-    }).catch(() => { this.ready = true; bumpRevision(); });
+  }
+
+  private toast(message: string): void {
+    try { this.getUIContext().getPromptAction().showToast({ message: message }); } catch (_) {}
+  }
+
+  // 第二十轮：同意隐私说明 → 落盘同意版本 → 放开联网闸门 → 继续启动流程。
+  private agreePrivacy(): void {
+    runtime.store.savePrivacyConsent(PRIVACY_POLICY_VERSION).then(() => {
+      runtime.markPrivacyConsented(PRIVACY_POLICY_VERSION);
+      this.showPrivacy = false;
+      this.startAfterPrivacyConsent();
+    }).catch(() => { this.toast('保存失败，请重试'); });
+  }
+
+  // 不同意 → 不联网、不收集，直接退出应用（下次打开仍会弹出说明）。
+  private declinePrivacy(): void {
+    const ctx = runtime.context;
+    try { if (ctx !== undefined) ctx.terminateSelf().catch(() => {}); } catch (_) {}
   }
 
   onMotionSetting(): void {}
@@ -270,6 +306,62 @@ struct Index {
     return true;
   }
 
+  @Builder
+  loadingSplash() {
+    Column({ space: 12 }) {
+      Image($r('app.media.app_icon')).width(72).height(72).borderRadius(18)
+      Text('Moli List').fontSize(20).fontWeight(700).fontColor($r('sys.color.font_primary'))
+      LoadingProgress().width(28).height(28).color($r('sys.color.brand'))
+    }
+    .width('100%').height('100%')
+    .justifyContent(FlexAlign.Center)
+  }
+
+  // 第二十轮：首次启动隐私说明弹窗。点「同意并继续」前不联网、不收集任何信息。
+  @Builder
+  privacyConsentDialog() {
+    Column() {
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          Image($r('app.media.app_icon')).width(44).height(44).borderRadius(12)
+          Column({ space: 2 }) {
+            Text('Moli List 隐私说明').fontSize(18).fontWeight(700).fontColor($r('sys.color.font_primary'))
+            Text(`隐私政策版本 ${PRIVACY_POLICY_VERSION}`).fontSize(11).fontColor($r('sys.color.font_tertiary'))
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        }.width('100%')
+        Scroll() {
+          Column({ space: 8 }) {
+            Text('欢迎使用 Moli List。首次使用前，请阅读并同意下面的隐私说明：')
+              .fontSize(13).fontColor($r('sys.color.font_primary')).width('100%')
+            ForEach(PRIVACY_CONSENT_SUMMARY, (line: string) => {
+              Text('· ' + line).fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%')
+            })
+            Text('完整《隐私政策》可稍后在「设置 → 关于 → 隐私政策」查看；联系邮箱：' + PRIVACY_CONTACT_EMAIL)
+              .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%')
+          }.width('100%')
+        }.width('100%').height(280).scrollBar(BarState.Auto)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
+        Button() {
+          Text('同意并继续').fontSize(15).fontColor($r('sys.color.font_on_primary'))
+        }.width('100%').height(44).borderRadius(22).backgroundColor($r('sys.color.brand'))
+          .onClick(() => { this.agreePrivacy(); })
+        Button() {
+          Text('不同意并退出').fontSize(14).fontColor($r('sys.color.font_secondary'))
+        }.width('100%').height(40).borderRadius(18).backgroundColor($r('sys.color.comp_background_secondary'))
+          .onClick(() => { this.declinePrivacy(); })
+        Text('点击「同意并继续」前，本应用不会联网，也不会收集或上传任何信息。')
+          .fontSize(11).fontColor($r('sys.color.font_tertiary')).width('100%')
+      }
+      .width('88%')
+      .padding(16)
+      .borderRadius(22)
+      .backgroundColor($r('sys.color.background_primary'))
+    }
+    .width('100%').height('100%')
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor('#80000000')
+  }
+
   // Dock 单项：选中换填充符号 + 品牌色 + 加粗（不只靠颜色）；按压缩放；切页弹跳；无障碍语义。
   // @Builder 只收常量参数（index/文案/资源），动态值都从 this.* 读（按值传状态变量不会刷新）。
   @Builder
@@ -298,6 +390,9 @@ struct Index {
 
   build() {
     Stack() {
+      if (!this.ready) {
+        this.loadingSplash()
+      }
       if (this.ready) {
         HdsTabs({ index: this.pageIndex, controller: this.tabsController }) {
           TabContent() {
@@ -387,6 +482,10 @@ struct Index {
             onClose: () => { this.overlayName = ''; this.overlayArg = ''; }
           })
         }
+      }
+
+      if (this.showPrivacy) {
+        this.privacyConsentDialog()
       }
     }
     .width('100%').height('100%')

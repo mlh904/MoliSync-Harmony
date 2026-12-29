@@ -20,6 +20,7 @@ codex-round1.log
 # Local configuration, credentials and signing material
 signing/
 .signing/
+.sign/
 *.p12
 *.pfx
 *.cer
@@ -34,7 +35,6 @@ signing/
 *.mobileprovision
 .env
 .env.*
-!.env.example
 local.properties
 local-signing*.json*
 *.local.json*
@@ -69,3 +69,14 @@ ADDENDUM.md
 ROUND*_ADDENDUM.md
 docs/SIGNING-STATUS.md
 scripts/sign_hap_local.sh
+scripts/prepare_local_signing.cjs
+*.p7c
+*.p8
+*.pkcs12
+*.p12.*
+*.p7b.*
+*sign-config*.json*
+*credential*.json*
+*.token
+*.env
+*.env.*

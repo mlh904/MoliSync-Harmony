@@ -34,13 +34,20 @@
     ],
     "requestPermissions": [
       {
-        "name": "ohos.permission.INTERNET"
+        "name": "ohos.permission.INTERNET",
+        "reason": "$string:permission_reason_internet",
+        "usedScene": {
+          "abilities": ["EntryAbility", "EntryFormAbility"],
+          "when": "inuse"
+        }
       },
       {
-        "name": "ohos.permission.GET_NETWORK_INFO"
-      },
-      {
-        "name": "ohos.permission.VIBRATE"
+        "name": "ohos.permission.VIBRATE",
+        "reason": "$string:permission_reason_vibrate",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
       }
     ],
     "extensionAbilities": [
@@ -49,6 +56,7 @@
         "srcEntry": "./ets/entryformability/EntryFormAbility.ets",
         "label": "$string:EntryFormAbility_label",
         "description": "$string:EntryFormAbility_desc",
+        "icon": "$media:layered_image",
         "type": "form",
         "metadata": [
           {

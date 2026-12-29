@@ -2,7 +2,7 @@
 import { RunRecord, CardRefreshDiag } from './Models';
 import { formatDuration, formatTime } from './Format';
 
-export const EXPORT_HEADER: string = '茉莉同步 · 操作日志导出';
+export const EXPORT_HEADER: string = 'Moli List · 操作日志导出';
 
 function pad2(n: number): string {
   return n < 10 ? '0' + n : '' + n;

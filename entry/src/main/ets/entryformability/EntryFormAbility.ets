@@ -11,6 +11,8 @@ import { Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { FormStore } from '../data/FormStore';
+import { PrivacyStore } from '../data/PrivacyStore';
+import { needsPrivacyConsent } from '../model/PrivacyModel';
 import { SecretStore } from '../data/SecretStore';
 import { OpenListClient } from '../api/OpenListClient';
 import { TaskInfo } from '../api/OpenListTypes';
@@ -95,12 +97,29 @@ export default class EntryFormAbility extends FormExtensionAbility {
       const now = Date.now();
       const state: WidgetRefreshInput = FormStore.readRefreshState(this.context);
       if (cardRefreshShouldSkip(state, now)) return; // 刷新中防连点：不再发第二次请求
+      // 第二十轮：同意隐私说明前不联网 —— 卡片手动刷新同样要先读同一份同意版本。
+      PrivacyStore.readConsentVersion(this.context).then((v: string): void => {
+        if (needsPrivacyConsent(v)) {
+          hilog.warn(DOMAIN, TAG, 'manual refresh blocked: privacy consent missing');
+          return;
+        }
+        this.beginManualRefreshNow(formId, now);
+      }).catch((err: BusinessError) => {
+        hilog.error(DOMAIN, TAG, `privacy consent read failed: ${(err as BusinessError).message}`);
+      });
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `startManualRefresh failed code=${EntryFormAbility.errCode(err)}`);
+    }
+  }
+
+  private beginManualRefreshNow(formId: string, now: number): void {
+    try {
       const started: WidgetRefreshInput = { state: 'refreshing', startedAt: now, finishedAt: 0 };
       FormStore.writeRefreshState(this.context, started); // 同步落盘：第二次点击立刻被挡住
       this.pushAll(formId); // 按钮立即变「刷新中…」并禁用
       this.completeManualRefresh().catch(() => {});
     } catch (err) {
-      hilog.error(DOMAIN, TAG, `startManualRefresh failed code=${EntryFormAbility.errCode(err)}`);
+      hilog.error(DOMAIN, TAG, `beginManualRefreshNow failed code=${EntryFormAbility.errCode(err)}`);
     }
   }
 

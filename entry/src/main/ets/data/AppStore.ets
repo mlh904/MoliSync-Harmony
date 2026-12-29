@@ -40,6 +40,8 @@ export class AppStore {
   // 第十八轮：上次首开/升级后首次主动请求通知授权的版本号 + 最近一次通知发布结果（真实落盘）。
   notifyLaunchPromptVersion: string = '';
   notifyLastResult: NotifyPublishResult | null = null;
+  // 第二十轮：已同意的隐私说明版本（空 = 从未同意 → 首次启动隐私弹窗，同意前不联网）。
+  privacyConsentVersion: string = '';
 
   async init(context: common.Context): Promise<void> {
     this.prefs = await preferences.getPreferences(context, { name: 'molisync_store' });
@@ -75,6 +77,7 @@ export class AppStore {
     if (rawLastNotify.length > 0) {
       try { this.notifyLastResult = JSON.parse(rawLastNotify) as NotifyPublishResult; } catch (_) { this.notifyLastResult = null; }
     }
+    this.privacyConsentVersion = await this.prefs.get('privacyConsentVersion', '') as string;
     this.activeServerId = await this.prefs.get('activeServerId', '') as string;
     if (!this.servers.some((s: ServerConfig): boolean => s.id === this.activeServerId)) {
       this.activeServerId = this.servers.length > 0 ? this.servers[0].id : '';
@@ -343,6 +346,14 @@ export class AppStore {
       deleted: record.deleted, result: record.result, items: items, logs: logs
     };
     return copy;
+  }
+
+  // 第二十轮：记录隐私说明同意版本（只有同意后才允许联网）。
+  async savePrivacyConsent(version: string): Promise<void> {
+    this.privacyConsentVersion = version;
+    if (!this.prefs) return;
+    await this.prefs.put('privacyConsentVersion', version);
+    await this.flush();
   }
 
   async saveSettings(settings: GlobalSettings): Promise<void> {

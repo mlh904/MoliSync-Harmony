@@ -2,19 +2,19 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "茉莉同步 MoliSync"
+      "value": "Moli List · OpenList 手机同步工具"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "茉莉同步 · OpenList 手机同步工具"
+      "value": "Moli List · OpenList 手机同步工具"
     },
     {
       "name": "EntryAbility_label",
-      "value": "茉莉同步"
+      "value": "Moli List"
     },
     {
       "name": "widget_display_name",
-      "value": "茉莉同步 · 任务卡片"
+      "value": "Moli List · 任务卡片"
     },
     {
       "name": "widget_desc",
@@ -22,11 +22,19 @@
     },
     {
       "name": "EntryFormAbility_label",
-      "value": "茉莉同步任务卡片"
+      "value": "Moli List 任务卡片"
     },
     {
       "name": "EntryFormAbility_desc",
-      "value": "茉莉同步 桌面服务卡片"
+      "value": "Moli List 桌面服务卡片"
+    },
+    {
+      "name": "permission_reason_internet",
+      "value": "用于访问你在应用内配置的 OpenList 服务器：查询同步任务进度、提交复制任务、浏览目录与测试连接"
+    },
+    {
+      "name": "permission_reason_vibrate",
+      "value": "用于切页与按压时的轻触反馈（可在设置中关闭）"
     }
   ]
 }

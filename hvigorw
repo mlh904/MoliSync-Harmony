@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # MoliSync command-line build wrapper. Only sets environment for this process.
-molisync_cli_root="${COMMAND_LINE_TOOLS_HOME:-/data/home/harmony/command-line-tools}"
+molisync_cli_root="${COMMAND_LINE_TOOLS_HOME:-$HOME/harmony/command-line-tools}"
 if command -v hvigorw >/dev/null 2>&1 && [[ "$(command -v hvigorw)" != "$(realpath "$0")" ]]; then
   exec "$(command -v hvigorw)" "$@"
 fi
@@ -10,7 +10,9 @@ if [[ ! -x "$molisync_cli_root/bin/hvigorw" ]]; then
   exit 1
 fi
 export HVIGOR_USER_HOME="${HVIGOR_USER_HOME:-$(cd "$(dirname "$0")" && pwd)/.hvigor-user}"
-export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk-amd64}"
+if [[ -z "${JAVA_HOME:-}" ]] && command -v java >/dev/null; then
+  export JAVA_HOME="$(dirname "$(dirname "$(realpath "$(command -v java)")")")"
+fi
 export DEVECO_SDK_HOME="${DEVECO_SDK_HOME:-$molisync_cli_root/sdk}"
-export PATH="$molisync_cli_root/bin:$molisync_cli_root/node/bin:$molisync_cli_root/ohpm/bin:$JAVA_HOME/bin:$PATH"
+export PATH="$molisync_cli_root/bin:$molisync_cli_root/node/bin:$molisync_cli_root/ohpm/bin:${JAVA_HOME:+$JAVA_HOME/bin:}$PATH"
 exec "$molisync_cli_root/bin/hvigorw" "$@"

@@ -17,14 +17,16 @@ export interface ProgressRingData {
 }
 
 export interface SpeedSample {
-  at: number;   // 采样时间（毫秒）
-  avg: number;  // 平均（有效）速度 bytes/s
-  now: number;  // 瞬时速度 bytes/s
+  at: number;      // 采样时间（单调时钟毫秒）
+  avg: number;     // 近 3 分钟滚动平均 bytes/s（蓝线）
+  now: number;     // 平滑瞬时速度 bytes/s（绿线）
+  gap?: boolean;   // true = 与上一个点之间断线（重置基线后的第一个点）
 }
 
 export interface SpeedPoint {
   x: number;
   y: number;
+  gap?: boolean;   // true = 这个点与上一个点之间断线（不连线，直接 moveTo）
 }
 
 export function clampPercent(value: number): number {
@@ -90,21 +92,31 @@ export function speedChartMax(samples: SpeedSample[]): number {
 }
 
 // 把采样点映射到 [0,width] × [0,height] 的画布坐标；数据不足 / 最大速度为 0 → 返回 []（不画假线）。
+// windowMs > 0（页面用 SPEED_WINDOW_MS）→ 横轴固定为「最近 3 分钟」，x 按真实时间戳映射（越界裁到边缘）；
+// windowMs = 0（旧测试用）→ 按首尾跨度映射。
 export function speedChartPoints(samples: SpeedSample[], width: number, height: number,
-  which: string, maxValue: number): SpeedPoint[] {
+  which: string, maxValue: number, windowMs: number = 0): SpeedPoint[] {
   if (samples.length < 2 || maxValue <= 0 || width <= 0 || height <= 0) return [];
-  const firstAt = samples[0].at;
   const lastAt = samples[samples.length - 1].at;
-  const span = lastAt - firstAt;
+  const firstAt = samples[0].at;
+  const win: number = windowMs > 0 ? windowMs : (lastAt - firstAt);
+  const origin: number = lastAt - win;
   const points: SpeedPoint[] = [];
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
     const value = which === 'now' ? s.now : s.avg;
-    const x = span > 0 ? ((s.at - firstAt) / span) * width : (i / (samples.length - 1)) * width;
+    let x: number;
+    if (win > 0) {
+      x = ((s.at - origin) / win) * width;
+      if (x < 0) x = 0;
+      if (x > width) x = width;
+    } else {
+      x = (i / (samples.length - 1)) * width;
+    }
     let y = height - (value / maxValue) * height;
     if (y < 0) y = 0;
     if (y > height) y = height;
-    points.push({ x: x, y: y });
+    points.push({ x: x, y: y, gap: s.gap === true });
   }
   return points;
 }
@@ -154,7 +166,40 @@ export function speedAxisTicks(maxValue: number): number[] {
   return [0, maxValue / 2, maxValue];
 }
 
-// 峰值：取 avg / now 两段折线里的最大值（与速度曲线画的是同一组点）。
+// 峰值 = 平滑瞬时（绿线 now）的最大值 —— 与绿色曲线逐点一致。
+// （第二十二轮：不再拿「平均」线当峰值：旧的全程累计平均被首点污染后会给出 186 MB/s 假峰值。）
 export function speedCurvePeak(samples: SpeedSample[]): number {
-  return speedChartMax(samples);
+  let max = 0;
+  for (const s of samples) if (s.now > max) max = s.now;
+  return max;
+}
+
+// 纵轴基准 = 平滑瞬时与近 3 分钟滚动平均里较大的那个（两者都要画进图里）。
+export function speedAxisPeak(samples: SpeedSample[]): number {
+  let max = 0;
+  for (const s of samples) {
+    if (s.now > max) max = s.now;
+    if (s.avg > max) max = s.avg;
+  }
+  return max;
+}
+
+// 纵轴上限：最大值 × 1.2 留边距后取「整齐刻度」上界（1/2/5 × 10^n）。异常尖峰不会撑爆纵轴。
+export const SPEED_AXIS_HEADROOM: number = 1.2;
+export function speedAxisMax(samples: SpeedSample[]): number {
+  const base = speedAxisPeak(samples);
+  if (base <= 0) return 0;
+  return niceSpeedAxisMax(base * SPEED_AXIS_HEADROOM);
+}
+
+// 采样间隔文案用：按真实时间戳算相邻采样间隔的中位数（毫秒）；不足 2 个 → 0。
+export function speedSampleIntervalMs(samples: SpeedSample[]): number {
+  const dts: number[] = [];
+  for (let i = 1; i < samples.length; i++) {
+    const dt = samples[i].at - samples[i - 1].at;
+    if (dt > 0 && samples[i].gap !== true) dts.push(dt);
+  }
+  if (dts.length === 0) return 0;
+  dts.sort((a: number, b: number): number => a - b);
+  return dts[Math.floor(dts.length / 2)];
 }

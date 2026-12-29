@@ -12,7 +12,7 @@ function joinPath(dir, name) { return (dir === '/' ? '' : dir) + '/' + name; }
 
 function createMockOpenList(options = {}) {
   const state = {
-    token: options.token || 'test-token-0123456789',
+    token: options.token || require('node:crypto').randomUUID(),
     fs: new Map(),
     tasks: new Map(),
     taskSeq: 0,

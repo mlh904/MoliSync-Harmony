@@ -8,7 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const nodeHttp = require('node:http');
-const sdk = process.env.COMMAND_LINE_TOOLS_HOME || '/data/home/harmony/command-line-tools';
+const { randomUUID } = require('node:crypto');
+const sdk = process.env.COMMAND_LINE_TOOLS_HOME || path.join(require('node:os').homedir(), 'harmony', 'command-line-tools');
 const ts = require(path.join(sdk, 'hvigor/hvigor/node_modules/typescript'));
 const { createMockOpenList } = require('./mock-openlist.cjs');
 
@@ -146,7 +147,7 @@ test('connect: 401 is auth failure, valid token lists root, dead host is network
     assert.equal(listed.entries[0].name, 'hello.txt');
     assert.equal(m.state.lastAuth, m.state.token, 'Authorization header carries the raw token');
 
-    const bad = new OpenListClient(base, 'wrong-token');
+    const bad = new OpenListClient(base, randomUUID());
     await assert.rejects(bad.testConnection(), (e) => {
       assert.ok(e instanceof OpenListFailure);
       assert.equal(e.kind, 'auth');
@@ -155,7 +156,7 @@ test('connect: 401 is auth failure, valid token lists root, dead host is network
       return true;
     });
 
-    const dead = new OpenListClient('http://127.0.0.1:1', 'x');
+    const dead = new OpenListClient('http://127.0.0.1:1', randomUUID());
     await assert.rejects(dead.testConnection(), (e) => {
       assert.ok(e instanceof OpenListFailure);
       assert.ok(e.kind === 'network' || e.kind === 'timeout');
@@ -174,7 +175,7 @@ test('connect: a non-OpenList HTTP response is reported as a parse failure', asy
     dispatch: () => ({ status: 200, json: '<html><body>not openlist</body></html>' })
   };
   try {
-    const c = new OpenListClient('http://127.0.0.1:' + port, 'x');
+    const c = new OpenListClient('http://127.0.0.1:' + port, randomUUID());
     await assert.rejects(c.testConnection(), (e) => e instanceof OpenListFailure && e.kind === 'parse');
   } finally {
     activeTransport = null;
@@ -523,7 +524,7 @@ test('round 6: a copy task stuck at "getting src object link" times out, is canc
   });
 });
 
-test('round 6: without server byte progress the speed uses completed file sizes and is flagged estimated', async () => {
+test('round 6→22: without server byte progress the engine exposes transferred bytes; SpeedSampler derives the speed', async () => {
   await withMock((m) => {
     m.state.noProgress = true;
     m.state.taskPolls = 3;
@@ -537,9 +538,34 @@ test('round 6: without server byte progress the speed uses completed file sizes 
     const rec = await r.record;
     assert.equal(rec.result, 'success');
     assert.equal(rec.synced, 2);
-    assert.ok(snaps.some((s) => s.speedEstimated === true && s.speedAvg > 0),
-      'speed is estimated from completed file sizes over elapsed time, never stuck at —');
-    assert.ok(snaps.some((s) => s.etaSeconds >= 0), 'an ETA is produced once bytes are known');
+    // 第二十二轮：引擎只给「本次已传输字节」这一纯事实（没有服务器字节进度时按已完成文件大小计，标 estimated）。
+    // 速度 / ETA 由 Runtime 的 SpeedSampler 用「相邻观测增量 ÷ 单调时钟实际间隔」统一算。
+    assert.ok(snaps.some((s) => s.speedEstimated === true && s.syncedBytes > 0),
+      'bytes come from completed file sizes and are flagged estimated (server has no byte progress)');
+    assert.equal(snaps[snaps.length - 1].syncedBytes, 8000, 'completed file sizes add up exactly once');
+    const changes = [];
+    for (const s of snaps) {
+      if (changes.length === 0 || changes[changes.length - 1].syncedBytes !== s.syncedBytes) changes.push(s);
+    }
+    assert.ok(changes.length >= 2, 'at least two distinct byte observations exist (baseline + one delta)');
+    const sp = rt.load('sync/SpeedSampler');
+    const sampler = new sp.SpeedSampler();
+    const first = sampler.record(0, changes[0].syncedBytes, changes[0].remainingBytes);
+    assert.equal(first.accepted, false, 'first observation is baseline only — no 186 MB/s style spike');
+    assert.equal(first.instant, 0);
+    let last = first;
+    for (let i = 1; i < changes.length; i++) {
+      last = sampler.record(i * 1000, changes[i].syncedBytes, changes[i].remainingBytes);
+    }
+    assert.equal(last.accepted, true);
+    assert.ok(last.instant > 0 && last.avg > 0, 'speed comes from the real delta over the real interval');
+    assert.equal(last.sufficient, true, 'two valid deltas in this run → ETA from the rolling average');
+    // 引擎自己不再造速度 / ETA（Runtime 用同一个采样器填）。
+    for (const s of snaps) {
+      assert.equal(s.speedAvg, 0);
+      assert.equal(s.speedNow, 0);
+      assert.equal(s.etaSeconds, -1);
+    }
   });
 });
 
@@ -656,7 +682,7 @@ test('round 7: undone/done parsing tolerates array / {list} / {tasks} / null sha
     dispatch: () => ({ status: 200, json: { code: 200, message: 'success', data: shapes[idx] } })
   };
   try {
-    const client = new OpenListClient('http://127.0.0.1:' + port, 'tok');
+    const client = new OpenListClient('http://127.0.0.1:' + port, randomUUID());
     for (let i = 0; i < shapes.length; i++) {
       idx = i;
       const list = await client.listTasks(i % 2 === 0 ? 'undone' : 'done');
@@ -701,16 +727,13 @@ test('round 8: live snapshots carry whole-task remaining bytes and ignore the in
     assert.ok(mid.remainingBytes >= waitingBytes, 'waiting files count toward this run\'s remaining bytes');
     assert.ok(Math.abs(mid.remainingBytes - (waitingBytes + copyLeft)) < 2,
       'in-flight item contributes only its unsent part');
-    // The instant speed is still exposed for display only; any positive ETA must not merely be
-    // remaining ÷ instant speed when that instant reading is much faster than the average.
+    // 第二十二轮：引擎不再自己算速度 / ETA（没有「全程累计平均」也没有「有效传输时长」口径），
+    // 这两个字段一律留给 Runtime 的 SpeedSampler（单调时钟 + 同一份 syncedBytes 观测）。
     for (const s of snaps) {
-      if (s.etaSeconds > 0 && s.speedNow > s.speedAvg * 2 && s.speedAvg > 0 && s.remainingBytes > 0) {
-        assert.ok(s.etaSeconds > Math.ceil(s.remainingBytes / s.speedNow),
-          'ETA is based on the smoothed average, not the instant speed');
-      }
+      assert.equal(s.speedAvg, 0);
+      assert.equal(s.speedNow, 0);
+      assert.equal(s.etaSeconds, -1, 'engine leaves ETA unknown (估算中) for the Runtime sampler');
     }
-    // With a short test run the effective-transfer samples stay below 2s → honest 估算中, not a fake number.
-    assert.ok(snaps.some((s) => s.etaSeconds === -1), 'insufficient samples stay 估算中');
   });
 });
 
@@ -1120,7 +1143,7 @@ test('round 13: card manual refresh failure (401) rejects and keeps the old prog
     const widget = rt.load('widget/WidgetModel');
     const task = makeTask({ id: 't13', name: '电影备份' });
     const deps = {
-      tokenFor: async () => 'wrong-token',
+      tokenFor: async () => randomUUID(),
       listTasks: (address, token, action) => new OpenListClient(address, token).listTasks(action)
     };
     await assert.rejects(() => cardRefresh.performCardRefresh({

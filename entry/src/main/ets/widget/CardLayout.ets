@@ -71,7 +71,7 @@ export const CARD_LEFT_COMPACT: CardLeftSpec = makeSpec({
 });
 
 // 2*4 宽版：padding 16 / 刷新条 26 → 158 - 32 - 4 - 26 = 96vp 可用高度。
-// 原来顶部那条「茉莉同步 + 更新时间」独立标题行已移除（任务栏已有「任务 N · HH:MM 更新」），
+// 原来顶部那条「Moli List + 更新时间」独立标题行已移除（任务栏已有「任务 N · HH:MM 更新」），
 // 腾出高度后六行才排得开。
 export const CARD_LEFT_WIDE: CardLeftSpec = makeSpec({
   titleFont: 13, titleLine: 16, stateFont: 10, stateLine: 13,
@@ -93,4 +93,28 @@ export const CARD_LEFT_ROW_KEYS: string[] = ['title', 'percent', 'progress', 'fi
 // Row heights in display order, used by the unit-test baseline check.
 export function cardLeftRowHeights(spec: CardLeftSpec): number[] {
   return [spec.titleLine, spec.percentLine, spec.progressHeight, spec.fileLine, spec.etaLine, spec.hintLine];
+}
+
+export interface CardRightSpec {
+  titleHeight: number;
+  taskRowHeight: number;
+  taskButtonSize: number;
+  refreshWidth: number;
+  refreshHeight: number;
+  refreshTouchHeight: number;
+  stackedNoticeHeight: number;
+}
+
+const CARD_RIGHT_COMPACT: CardRightSpec = {
+  titleHeight: 14, taskRowHeight: 22, taskButtonSize: 20,
+  refreshWidth: 44, refreshHeight: 28, refreshTouchHeight: 40, stackedNoticeHeight: 14
+};
+
+const CARD_RIGHT_WIDE: CardRightSpec = {
+  titleHeight: 14, taskRowHeight: 24, taskButtonSize: 22,
+  refreshWidth: 50, refreshHeight: 30, refreshTouchHeight: 40, stackedNoticeHeight: 0
+};
+
+export function cardRightSpec(dimension: string): CardRightSpec {
+  return dimension === '2*4' ? CARD_RIGHT_WIDE : CARD_RIGHT_COMPACT;
 }

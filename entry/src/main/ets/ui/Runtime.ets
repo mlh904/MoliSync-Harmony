@@ -2,7 +2,7 @@
 // pending task queue, progress notifications and the persisted resume hint.
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, systemDateTime } from '@kit.BasicServicesKit';
 import { AppStore } from '../data/AppStore';
 import { OpenListClient } from '../api/OpenListClient';
 import { SyncEngine } from '../sync/SyncEngine';
@@ -18,7 +18,7 @@ import { PROGRESS_NOTIFICATION_ID, DONE_NOTIFICATION_ID, PROGRESS_NOTIFY_MIN_INT
   NotifyPublishResult, describeNotifyError, permissionStateLabel, notifyResultText, permissionBlocksPublish,
   shouldRepublishProgressOnForeground, resolveNotificationPermissionState, shouldRequestNotificationOnLaunch
   } from '../model/NotificationModel';
-import { SpeedSample, validSpeedSample, appendSpeedSample, MAX_SPEED_SAMPLES, SPEED_WINDOW_MS } from '../model/ProgressRingModel';
+import { SpeedSample } from '../model/ProgressRingModel';
 import { SpeedSampler, SpeedSampleResult } from '../sync/SpeedSampler';
 import { SpeedEstimator, ETA_UNKNOWN } from '../sync/SpeedEstimator';
 import { APP_VERSION_NAME } from '../model/AppVersion';
@@ -29,6 +29,7 @@ import { ServerProgressResult, ServerInProgressProbe, ServerProgressSummary, bui
 import { TaskInfo } from '../api/OpenListTypes';
 import { FormBridge } from './FormBridge';
 import { WidgetProgressInput } from '../widget/WidgetModel';
+import { needsPrivacyConsent } from '../model/PrivacyModel';
 
 export type SnapshotListener = (snapshot: RunSnapshot) => void;
 
@@ -48,6 +49,8 @@ export class RunManager {
   queue: TaskQueue = new TaskQueue();
   lastMessage: string = '';
   storeReady: boolean = false;
+  // 第二十轮：已同意的隐私说明版本（空/旧版本 = 未同意 → 禁止联网；见 hasPrivacyConsent）。
+  privacyConsentVersion: string = '';
   listeners: SnapshotListener[] = [];
   // 第九轮：每个任务各自的服务器只读摘要（任务列表「进行中 · 服务器」徽标用）。
   serverSummaries: Map<string, ServerProgressSummary> = new Map<string, ServerProgressSummary>();
@@ -67,7 +70,6 @@ export class RunManager {
   private notifyPermissionState: string = 'unasked';
   private lastNotifyResult: NotifyPublishResult | null = null;
   private lastNotifyFailAt: number = 0;
-  private speedHistory: Map<string, SpeedSample[]> = new Map<string, SpeedSample[]>();
   // 第十八轮：真实速度采样器（每次轮询记录 时间+已完成字节；瞬时=相邻采样字节差/时间差）。
   private speedSamplers: Map<string, SpeedSampler> = new Map<string, SpeedSampler>();
   private lastCardPush: number = 0;
@@ -88,6 +90,10 @@ export class RunManager {
   private emit(): void {
     for (const listener of this.listeners) listener(this.snapshot);
   }
+
+  // 第二十轮：隐私同意闸门 —— 同意当前版本隐私说明前，任何自动联网/权限询问都不执行。
+  hasPrivacyConsent(): boolean { return !needsPrivacyConsent(this.privacyConsentVersion); }
+  markPrivacyConsented(version: string): void { this.privacyConsentVersion = version; }
 
   isBusy(): boolean { return this.activeTaskId.length > 0; }
   isRunning(taskId: string): boolean { return this.activeTaskId === taskId; }
@@ -447,6 +453,7 @@ export class RunManager {
 
   // 回到前台：先查权限（不弹窗），再向服务器对账；对账里发现进行中且通知不存在 → 立刻补发。
   async onAppForeground(): Promise<void> {
+    if (!this.hasPrivacyConsent()) return;
     await this.syncNotificationPermissionState();
     this.progressNotifyMemory = null;
     this.lastNotifyPhase = '';
@@ -460,6 +467,7 @@ export class RunManager {
   // 也能按源/目标路径把服务器上仍在跑的复制任务找回来（自动恢复「进行中 · 服务器」徽标与详情）。
   // 只调用 listTasks('undone'|'done')；绝不触发强制扫描 / 提交 / 取消。
   async refreshAllTaskProgress(): Promise<void> {
+    if (!this.hasPrivacyConsent()) return;
     if (this.activeTaskId.length > 0) return;
     this.progressNotifyMemory = null;
     this.lastNotifyPhase = '';
@@ -647,41 +655,71 @@ export class RunManager {
     return sampler;
   }
 
+  // 第二十二轮：采样时间戳用单调时钟（开机以来毫秒）—— 不用墙钟 Date.now()（会被改系统时间影响），
+  // 也绝不用「名义 1 秒间隔」。
+  private monotonicNow(): number {
+    try {
+      return Math.round(systemDateTime.getUptime(systemDateTime.TimeType.STARTUP));
+    } catch (_) {
+      return Date.now();
+    }
+  }
+
   // 第十八轮：开始一次新运行 → 曲线从新采样开始（旧的采样与曲线都清掉，不接上一次）。
   resetSpeedSampling(taskId: string): void {
     this.speedSamplers.delete(taskId);
-    this.speedHistory.delete(taskId);
   }
 
+  // 第二十二轮：重进详情 → 下一次观测只当基线（曲线在这里断线）：
+  // 不把「离开这段时间」的累计字节差摊成速度。曲线历史仍保留（近 3 分钟窗口照画）。
+  beginSpeedSession(taskId: string): void {
+    const sampler = this.speedSamplers.get(taskId);
+    if (sampler !== undefined) sampler.breakSegment();
+  }
+
+  // 第二十二轮：速度采样唯一入口（live 快照与 server-driven 快照共用同一个 SpeedSampler）。
+  //   · at = 单调时钟；bytes = snapshot.syncedBytes（跳过不计 / 已完成只算一次 / 进行中按百分比折算）；
+  //   · 首次观测只做基线，不产生速度点；间隔异常拉长 / 字节回退 / 不可能增量 → 重置基线并断线；
+  //   · 瞬时（绿线）= 最近 3 个有效原始速度的中位数；平均（蓝线）= 近 3 分钟滚动平均；
+  //   · ETA = 本次总剩余字节 ÷ 近 3 分钟滚动平均（样本足够时），否则 ETA_UNKNOWN（估算中）。
   private recordSpeedSample(snapshot: RunSnapshot): void {
-    const at = snapshot.snapshotAt > 0 ? snapshot.snapshotAt : Date.now();
-    if (snapshot.serverDriven) {
-      // 第十八轮：服务器快照以前把 speedNow 固定写 0（详情页长期「瞬时 —」、曲线只有顶/底两条线）→
-      // 改成「每次轮询服务器进度记录 时间 + 已完成字节」的真实采样：
-      //   瞬时 = 相邻采样字节差 / 时间差（EMA 平滑 + 单次尖峰封顶），平均 = 已完成字节 / 已用时。
-      // 只在服务器任务「进行中」时采样（已结束的旧任务不往新曲线上灌 0 速度点）。
-      if (snapshot.phase === 'copying' || snapshot.phase === 'waiting') {
-        const sampler = this.samplerFor(snapshot.taskId);
-        const r: SpeedSampleResult = sampler.record(at, snapshot.syncedBytes, snapshot.startedAt);
-        snapshot.speedAvg = r.avg;
-        snapshot.speedNow = r.hasInstant ? r.instant : 0;
-        snapshot.speedEstimated = true;
-        // 详情页 / 通知 / 卡片都读这一个 snapshot 的速度字段：ETA 也用同一个平均速度重算。
-        snapshot.etaAt = at;
-        snapshot.etaSeconds = r.avg > 0 ? SpeedEstimator.etaSeconds(snapshot.remainingBytes, r.avg) : ETA_UNKNOWN;
-      }
+    const id = snapshot.taskId;
+    if (id.length === 0) return;
+    const sampler = this.samplerFor(id);
+    const at = this.monotonicNow();
+    if (snapshot.paused || snapshot.stopRequested) {
+      // 暂停 / 停止：停止采样，速度归零，ETA 交回「估算中」（页面在暂停态显示「已暂停」）。
+      sampler.breakSegment();
+      snapshot.speedAvg = 0;
+      snapshot.speedNow = 0;
+      snapshot.etaSeconds = ETA_UNKNOWN;
+      snapshot.etaAt = at;
+      return;
     }
-    const sample = validSpeedSample(snapshot, at);
-    if (sample === null) return;
-    const prev = this.speedHistory.get(snapshot.taskId);
-    const next = appendSpeedSample(prev === undefined ? [] : prev, sample, MAX_SPEED_SAMPLES, SPEED_WINDOW_MS);
-    this.speedHistory.set(snapshot.taskId, next);
+    const sampling = snapshot.phase === 'copying' || snapshot.phase === 'waiting'
+      || snapshot.phase === 'retrying';
+    if (!sampling) return;
+    const r: SpeedSampleResult = sampler.record(at, snapshot.syncedBytes, snapshot.remainingBytes);
+    if (!r.accepted && r.reason.length > 0 && r.reason !== 'baseline') {
+      // 只记原因码（baseline / same-time / too-close / gap / backward / jump），绝不记服务器地址 / Token。
+      console.info(`[speed] sample not accepted: ${r.reason}`);
+    }
+    snapshot.speedAvg = r.avg;
+    snapshot.speedNow = r.hasInstant ? r.instant : 0;
+    if (snapshot.serverDriven) snapshot.speedEstimated = true;
+    snapshot.etaAt = at;
+    snapshot.etaSeconds = r.sufficient ? SpeedEstimator.etaSeconds(snapshot.remainingBytes, r.avg) : ETA_UNKNOWN;
   }
 
   // 详情页「速度曲线」的数据源（近 3 分钟，无数据返回空数组 → 不画假线）。
+  // 点来自 SpeedSampler：at / now / avg / gap（gap=true → 断线）。
   speedSamplesFor(taskId: string): SpeedSample[] {
-    const found = this.speedHistory.get(taskId);
-    return found === undefined ? [] : found;
+    const sampler = this.speedSamplers.get(taskId);
+    if (sampler === undefined) return [];
+    const pts = sampler.pointsCopy();
+    const out: SpeedSample[] = [];
+    for (const p of pts) out.push({ at: p.at, avg: p.avg, now: p.now, gap: p.gap });
+    return out;
   }
 
   private ensureTemplateSupport(): void {
@@ -852,6 +890,7 @@ export class RunManager {
 
   // 第十八轮：App 启动（store 就绪）→ 恢复落盘的通知发布记录 → 同步权限三态 → 首开主动请求授权。
   async onAppLaunch(): Promise<void> {
+    if (!this.hasPrivacyConsent()) return;
     this.restoreNotifyLastResult();
     // 第十八轮：同步先占「等待授权」→ 并发的 refreshAllTaskProgress 不会把「未授权」当作可发布而抢跑打 1600004。
     if (this.notifyPermissionState !== 'granted') this.setNotifyPermissionState('asking');

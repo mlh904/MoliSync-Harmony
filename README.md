@@ -1,11 +1,11 @@
-# 茉莉同步 MoliSync（OpenList 手机同步 · 鸿蒙 HAP 首版）
+# Moli List（原 茉莉同步 MoliSync）· OpenList 手机同步 · 鸿蒙 HAP
 
 原生鸿蒙应用（ArkTS + ArkUI，单 Ability），连接用户自己的 OpenList：
 填地址 + Token → 预设「源 → 目标」同步任务 → 一键运行，递归比对、跳过已存在、批量复制、全程看进度。
 
-- 应用名：茉莉同步 MoliSync
+- 应用名：Moli List（原 茉莉同步 MoliSync）
 - 包名：`com.molisync.app`
-- 版本：0.3.2（versionCode 100016）
+- 版本：0.3.6（versionCode 100020）
 - 目标设备：HUAWEI Mate 70 Pro+（PLA-AL10），HarmonyOS 7.0.0.111 / API 26
 - 编译：compileSdk 26.0.1，compatible / target 26.0.0
 
@@ -34,38 +34,24 @@ entry/src/main/
     widget/WidgetModel.ets      卡片纯模型（Node 单测可跑）
     widget/pages/TaskWidgetCard.ets  卡片 UI（2×2 / 2×4 版）
   resources/base/profile/form_config.json   服务卡片定义（task_card，2*2 + 2*4）
-scripts/sign_hap_local.sh       拿到新 Profile 后一条命令签名 + verify
 tests/                          Node 跑的单测 / mock 集成测试（见下）
 docs/API-NOTES.md               OpenList API 字段与路径差异记录
-docs/SIGNING-STATUS.md          第二轮签名状态 + 你要做的每一步（AGC / DevEco）
-PROGRESS.md                     阶段进度、验收证据、未完成项
 ```
 
-## 构建
+## 构建与测试
 
-环境：HarmonyOS Command Line Tools（26.0.1.450）/ SDK 26.0.1.130 / hvigor 6.26.22。
+使用 HarmonyOS Command Line Tools、匹配的 SDK、JDK 和 Node.js 22。将 `COMMAND_LINE_TOOLS_HOME` 指向本机工具根目录。
+仓库不包含签名材料。请在 DevEco Studio 中配置自己的签名；如只需未签名包，可在本地移除产品的 `signingConfig` 引用。
 
 ```bash
 ./hvigorw assembleHap --no-daemon
-# 产物：entry/build/default/outputs/default/entry-default-unsigned.hap
-# 根目录签名产物（第十八轮）：OpenListSync-v0.3.2-test.hap（大小/sha 见 PROGRESS 第十八轮报告）
-#   已用 com.molisync.app debug Profile 签名（hap-sign-tool verify-app：verify-app success）
-#   历史：v0.3.1（第十七轮）/ v0.3.0（第十六轮）/ v0.2.3（第十五轮）/ v0.2.2（第十四轮）/ v0.2.1（第十三轮）/ v0.2.0（第十二轮）/ v0.1.9（第十一轮）/ v0.1.8（第十轮）/ v0.1.7 / v0.1.6 / v0.1.5 / v0.1.4 / v0.1.3 / v0.1.2 / v0.1.1 / v0.1.0
-```
-
-`hvigorw` 只在本进程内设置 `HVIGOR_USER_HOME=.hvigor-user`、`DEVECO_SDK_HOME`、`JAVA_HOME`
-（因为沙箱内 `/data/home` 只读）；不会改全局环境。`.hvigor-user/` 是构建缓存，不要删除。
-
-## 测试
-
-```bash
-node tests/unit.test.cjs          # 98 个纯逻辑单测（…前七轮… + 第八轮… + 第九轮… + 第十轮… + 第十一轮：横幅对账/忽略落盘/恢复续跑 + 第十二轮：执行中徽标/查看进度/卡片左进度右任务栏/防重复 + 第十三轮：手动刷新/防连点/失败保留旧数据 + 验收修复：过时文案/热区尺寸 + 第十四轮：本次运行口径/ID 丢失时间窗/无任务不算成功/失败反馈/诊断 + 第十五轮：卡片左侧六行几何/预计完成口径 + 第十六轮：通知内容绑定/防刷屏/完成失败通知/权限拒绝路径/深色配色/明细折叠筛选/进度环数据/任务卡封面 + 第十七轮：详情页单一滚动容器/各页可达底部+底部安全间距/通知根因回归）
-node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，无外网：…第九轮… + 第十轮… + 第十一轮：服务器进行中不弹横幅/真未完成才弹/恢复续跑防重复 + 第十三轮：卡片手动刷新只读查询 + 第十四轮：本次运行 ID 集合查状态 / 无任务不写回）
+node tests/unit.test.cjs
+node tests/integration.test.cjs
 ```
 
 - `tests/unit.test.cjs`：用官方 SDK 自带 typescript 转译 `entry/src/main/ets` 下的 ETS 纯逻辑文件后在 Node 里执行。
 - `tests/integration.test.cjs` + `tests/mock-openlist.cjs`：在 Node VM 里加载真实 `OpenListClient` + `SyncEngine`，
-  `@kit.NetworkKit` 的 HTTP 被替换为进程内传输，路由到 mock 的 OpenList dispatcher（因为沙箱禁止监听 TCP 端口）。
+  `@kit.NetworkKit` 的 HTTP 被替换为进程内传输，路由到 mock 的 OpenList dispatcher（不连接真实服务）。
   覆盖：连接验证（401 / 超时 / 解析失败）、分页列目录、第十轮一次性 names[] 批量下发（目录分组 / 超过 100 分片）、
   下发后只读监控、杀 App 模拟后服务器任务齐全、暂停取消全部未完成 / 继续重新扫描补下发剩余、部分下发失败补发、停止取消全部未完成、
   进度轮询、失败重试、删除多余文件、缺失目录 mkdir、legacy task 路由回退、directCopy 校验回退、
@@ -122,10 +108,8 @@ node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，�
    关于（版本、包名、后台边界、隐私）、桌面服务卡片说明（添加方式 / 刷新规则）。
 8. **桌面服务卡片（Form）**：`task_card`，支持 2×2 与 2×4（鸿蒙里 4×2 宽版 = `2*4`）。
    左侧当前进行中任务（百分比 / 已完成·总数 / 当前文件 / 本次预计完成），右侧全部同步任务一栏（状态点 + 名称 + 运行键）。
-   **第十三轮：右下角手动刷新按钮**（2x2 / 4x2 都有）→ `postCardAction { action: 'message' }` →
-   `FormExtensionAbility.onFormEvent` 只读查一次 OpenList（undone/done）→ 写 FormStore → `updateForm`。
-   不打开 App、不运行任务；刷新中按钮变「刷新中…」并禁用（防连点）；失败保留旧数据并标「更新失败 HH:mm」。
-   刷新按钮点按区 48×32 / 56×32 vp（≥40×32vp，只放大热区，图标与卡片 2x2 / 2x4 几何不变）。
+   右侧列表可上下滑动，标题和底部刷新按钮固定。点执行中的任务只读查看进度；空闲任务的运行按钮会打开应用预检并确认。
+   手动刷新只查询本次运行，不打开应用、不触发运行；刷新时防连点，失败保留旧数据并显示失败时间。
    **无定时刷新 / 后台轮询 / 保活**：`form_config.json` 的 `updateEnabled=false`、`updateDuration=0`，无 WorkScheduler。
    打开 App / 回前台 / 详情刷新时继续写 `molisync_cardprog` 并更新卡片（原有行为保留）。
    说明：无真机 → 添加、点击、刷新、深浅色均为「未验」。
@@ -153,14 +137,12 @@ node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，�
   最近进度快照。暂停 = 取消服务器端未完成（等待中/进行中）的复制任务（已完成保留），继续 = 重新扫描比对后把剩余文件再次一次性下发；
   停止 = 取消全部未完成服务器任务并结束本次运行；暂停/停止都二次确认并写明会取消服务器任务。
 
-## 签名
+## 0.3.6 测试版
 
-- 本仓库不含任何签名材料（口令/私钥不进仓库）。
-- 第十一轮签好了：`OpenListSync-v0.1.9-test.hap` 用 `/data/home/harmony/signing-molisync/`
-  里 `com.molisync.app` 的 debug Profile 签名；`hap-sign-tool verify-app` → `verify-app success`。
-- 历史：第十轮 `OpenListSync-v0.1.8-test.hap`、第九轮 `OpenListSync-v0.1.7-test.hap`、第八轮 `OpenListSync-v0.1.6-test.hap`、第七轮 `OpenListSync-v0.1.5-test.hap`、第六轮 `OpenListSync-v0.1.4-test.hap`。
-- 历史：第五轮 `OpenListSync-v0.1.3-test.hap`、第四轮 `OpenListSync-v0.1.2-test.hap`、第三轮 `OpenListSync-v0.1.1-test.hap`、第一轮 `OpenListSync-v0.1.0-test.hap`。
-- 签名脚本：`scripts/sign_hap_local.sh <p12> <cer> <p7b> <keyAlias> [out.hap]`（交互式口令输入，不进命令行/日志）。
+- 在 GitHub Releases 获取 `OpenListSync-v0.3.6-test.hap`（调试签名，安装受调试设备授权限制）。
+- SHA-256：`a1a67f7731f7529f0a49864d3a486647f2819dd4efd83362ba331b0c8d2fc18e`。
+- 使用 Moli List 名称与新图标；修正速度基线、滚动平均和预计完成时间；优化桌面卡片的列表、刷新按钮及应用内滚动回弹。
+- 首次使用前展示隐私说明，未同意时不连接 OpenList。可在设置的关于页面查看隐私政策。
 
 ## 第八轮：预计完成时间按「本次总任务」算
 
@@ -219,7 +201,65 @@ node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，�
 - **桌面卡片改版**：左侧大区显示当前进行中任务（任务名 / 百分比 / 已完成·总数 / 当前文件 / 本次预计完成），无进行中时显示空闲与上次结果；
   右侧每个同步任务一栏（状态点 + 任务名 + 运行按钮）。点左侧/栏身只读进 App 详情；点运行按钮只带 taskId 打开 App，由 App 内预检 + 确认后才下发。
   卡片不轮询，顶部标注「HH:MM 更新」；App 打开/回前台/点刷新查询服务器后写入 `molisync_cardprog` 并 `updateForm` 刷新卡片。
-  2x2 精简（左进度右任务栏 1:1，最多 3 栏）/ 2x4 完整（3:2，最多 5 栏）。`call_run` 直通路径已移除。
+  2x2 精简（左进度右任务栏 1:1，旧版最多 3 栏）/ 2x4 完整（3:2，旧版最多 5 栏）。`call_run` 直通路径已移除。
+
+## 第二十二轮：速度曲线与速度 / ETA 口径修正（0.3.5）
+
+- **速度口径**：`SpeedSampler` 重写为「首次观测只做基线 → 相邻观测 Δbytes ÷ 单调时钟 Δt 得原始瞬时 →
+  最近 3 个有效值中位数 = 绿线瞬时 / 近 3 分钟滚动平均 = 蓝线平均」；间隔 > max(10s, 3×近 5 次中位间隔) /
+  回退 / 跳变超剩余 → 丢弃并断线重设基线；纵轴 = max(now, avg)×1.2 取整，峰值 = 平滑瞬时峰值（只标一次）。
+- **ETA**：本次剩余 ÷ 近 3 分钟滚动平均（样本足够才给），否则「估算中」；单文件同一口径；暂停归零显示已暂停。
+  引擎只给 syncedBytes / remainingBytes（skipped 不计、completed 只计一次、copying 按 % 折算），旧 EtaTracker 删除。
+- **测试**：118 unit + 40 integration = 158 全过。**产物**：`OpenListSync-v0.3.5-test.hap` 2,372,024 bytes
+  sha256 `5a3f4670fcffe0e32f82fcd98f1433c042e65edc70508a4fafb4f6378edeb3b6`，verify-app success，0.3.5 / 100019。
+
+## 第二十一轮：华为上架自检 UX 整改（0.3.4）
+
+- **图标 ≥12vp**：全仓 125 处 `SymbolGlyph` 按 SDK `HMSymbolVF.ttf` 的 hmtx advance 实测宽高校验
+  （`chevron_left/right` advance=500 → 宽=fontSize×0.5，其余 advance=1000 → 宽=高=fontSize）。
+  云测 7×14vp = `ui/TasksPage.ets` serverCard「管理」右侧 `chevron_right` fontSize 14 → 已改 24（12×24）。
+  所有 chevron_left/right 一律 fontSize 24；`circle_fill` 状态点 9/10 → 12；widget `arrow_clockwise` 11→12、
+  `play_fill` 10→12、`circle_fill` 6/8→12。白名单为空（无保留项）。可点区域未缩（原 40/44 按钮 / responseRegion 保留）。
+- **边界回弹 edgeEffect**：13 个可滑动容器（11 文件）统一
+  `.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })`（Scroll 默认 None → 显式 Spring；List 也显式写明；
+  `alwaysEnabled:false` 防不足一屏假滚动）。不含嵌套滚动容器（无）；Refresh 三页保留下拉刷新并各有刷新按钮兜底。
+- **测试**：114 unit + 40 integration = **154**（新增 2 round 21 静态断言：图标宽度审计 + edgeEffect 全仓覆盖）。
+- **产物**：`build/outputs/default/MoliList-v0.3.4-release.app` 701,440 bytes
+  sha256 `b735c3506c872ab72add143ee5f91c11fffb73fbeb13c2754b7553c98e370f7e`；
+  `OpenListSync-v0.3.4-test.hap` 2,370,544 bytes
+  sha256 `a42c1e3d70ec4b937bdec9766cdd41a7f2bdc728cb07d2faa70e8aecbb89df2d`；两包均 `verify-app success`；
+  versionName 0.3.4 / versionCode 100018 / bundleName com.molisync.app；图标 v3 不变。
+
+## 第二十轮：发布签名 .app 上架包 + 审核合规自查（0.3.3）
+
+- **发布签名**：`build-profile.json5` 的 `default` 产品 `signingConfig: "release"`，输出名 `MoliList-v0.3.3-release`。
+  本地签名配置及材料不纳入版本控制。
+- **产物**：`build/outputs/default/MoliList-v0.3.3-release.app`，**700,892 bytes**，
+  sha256 `87496a8f7f16b534add629c2eb81e6c54afa0ed5057c2e393d798c3ed53278cd`；
+  versionName 0.3.3 / versionCode 100017 / bundleName com.molisync.app。
+  `hap-sign-tool verify-app` → verify-app success（Signing Block v3，SHA-256 digest true）；Profile：`type=release`、
+  `app-distribution-type=app_gallery`、`bundle-name=com.molisync.app`，有效期 2026-12-25 ~ 2029-12-25，证书链到 Huawei CBG Root CA G2。
+- **隐私合规**：新增 `model/PrivacyModel.ets`（政策文本 / 同意判定）+ `data/PrivacyStore.ets`（卡片进程只读同意版本）。
+  `Index.ets` 首次启动未同意 → 只显示隐私说明弹窗（不调 `onAppLaunch` / `refreshAllTaskProgress`，不弹授权、不联网）；
+  同意 → `AppStore.savePrivacyConsent` 落盘 + `Runtime.markPrivacyConsented` → 继续正常启动；不同意 → `terminateSelf()`。
+  `Runtime.ets` 的 `onAppForeground` / `refreshAllTaskProgress` / `onAppLaunch` 入口均有 `hasPrivacyConsent()` 闸门；
+  `EntryFormAbility` 手动刷新前先 `PrivacyStore.readConsentVersion`。关于页新增「查看隐私政策」入口（完整政策 sheet）与
+  联系邮箱 **Aa270970@163.com**（点击复制）。权限仅 INTERNET + VIBRATE，各有具体 `reason` 资源与 `usedScene(inuse)`。
+- **测试**：112 unit + 40 integration = **152 全过**（新增 2 个 round 20 单测：隐私同意/启动闸门/卡片闸门/关于页/权限 reason；
+  签名配置可切换 + 签名材料与口令不进仓库）。
+
+## 第十九轮：新图标 + 改名 Moli List + 上架准备自查（0.3.3）
+
+- **图标**：由授予的 `molisync-icon-v3-1024.png` 生成鸿蒙分层图标（前景透明 RGBA / 背景纯白 RGB，均 1024×1024）
+  与各尺寸（startIcon 256、app_icon 256、app_icon 48/72/96/128/192/512、docs/icon-assets 预览）；
+  AppScope + entry 两侧同步；关于页新增 `Image($r('app.media.app_icon'))`；EntryFormAbility 配 `icon: $media:layered_image`；
+  前景主体约 80% 宽在安全区、宽高比未拉伸、小尺寸无黑边（`scripts/gen_icons.py` 纯 Python 生成）。
+- **改名**：应用显示名 / 桌面卡片名 / 关于页 / 通知标题 / 设置页品牌 → **Moli List**；包名 `com.molisync.app` 不变，仓库名未动。
+- **上架自查**：版本 0.3.3 / versionCode 100017；权限只剩 INTERNET + VIBRATE（删未使用的 GET_NETWORK_INFO）；
+  「Token 只存本机安全存储，不写日志、不上传第三方、不随日志导出」文案齐全；上架还缺的（截图/介绍/隐私政策等）见 PROGRESS 第十九轮。
+- **测试**：110 unit + 40 integration = 150 全过（新增 3 个 round 19 单测：改名资源 / 图标资源 / 上架自查）。
+- **产物**：`OpenListSync-v0.3.3-test.hap`，2,310,115 bytes，sha256
+  `ad81aa92781019b57a99bbb26e940950aa5ae6acb69a777046b80c3713fe0a6e`，调试签名（verify-app success）。
 
 ## 第十八轮：速度曲线真数据 + 首次打开主动请求通知授权 + Dock 官方 HDS 沉浸光感（0.3.2）
 
@@ -244,7 +284,7 @@ node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，�
 - **测试**：`node tests/unit.test.cjs` → **107 / 107**；`node tests/integration.test.cjs` → **40 / 40**；合计 **147 全过**。
   新增 6 个 round 18 单测（采样速度计算、平滑防尖峰、曲线数据点/刻度/峰值、三态、首开授权触发、发布记录落盘）。
 - **版本 / 产物**：0.3.2 / versionCode 100016；`OpenListSync-v0.3.2-test.hap`，1,992,007 bytes，sha256
-  `f2faa7cb4139ef3584deecc6f4fb5879a5dc948718d032e7f086f0f151aed66f`，signing-molisync 签名（verify-app success）。
+  `f2faa7cb4139ef3584deecc6f4fb5879a5dc948718d032e7f086f0f151aed66f`，调试签名（verify-app success）。
 - **未真机验**：曲线观感/采样平滑手感、首次授权弹窗与允许后补发、系统设置返回三态、HdsTabs 光感深浅色/松手消退/帧率等。
 
 ## 第十七轮：修复详情页无法下滑 + 通知栏进度根因修复（0.3.1）
@@ -269,7 +309,7 @@ node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，�
   新增 3 个第十七轮单测（详情页单一滚动容器+区块顺序+操作条在 List 外+84vp 曲线；各页面可达底部+navInset 底部安全间距；
   通知根因回归）。未回归：通知进度、UI 美化、手动刷新本次口径、无自动后台刷新、一次性下发、横幅、ETA、Dock 无药丸。
 - **版本**：0.3.1 / versionCode 100015。**产物**：`OpenListSync-v0.3.1-test.hap`，**1,964,203 bytes**，
-  sha256 `c4074d97f3361575d7fb623f0b3787c0ca0a18888b5cca4872745dffd2e0a7ea`，signing-molisync 签名（`verify-app success`）。
+  sha256 `c4074d97f3361575d7fb623f0b3787c0ca0a18888b5cca4872745dffd2e0a7ea`，调试签名（`verify-app success`）。
 - **未真机验**：真机整页滑动的手感 / 滑到底最后一行是否被 Dock、手势条盖住（insets 是否与真机一致）；真机通知栏是否出现
   该条通知、downloadTemplate 进度条与两枚按钮显示/点击、首次权限弹框流程；回前台 / 从设置开启通知后 `getActiveNotifications`
   是否能查到并补发；通知渠道同 id 更新与 isAlertOnce；大字体 / 小屏布局。
@@ -294,7 +334,7 @@ node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，�
 - **测试**：`node tests/unit.test.cjs` → **98 / 98**；`node tests/integration.test.cjs` → **40 / 40**；合计 **138 全过**。
   新增 8 个第十六轮单测（通知内容绑定 / 防刷屏 / 完成失败通知 / 权限拒绝路径 / 深色配色 / 明细折叠筛选 / 进度环数据 / 任务卡封面）。
 - **版本**：0.3.0 / versionCode 100014。**产物**：`OpenListSync-v0.3.0-test.hap`，**1,933,218 bytes**，
-  sha256 `d2f2363342595b79c2d6e1ff5811a34f0c413b3e37262b04231a6727a38eb49d`，signing-molisync 签名（verify-app success）。
+  sha256 `d2f2363342595b79c2d6e1ff5811a34f0c413b3e37262b04231a6727a38eb49d`，调试签名（verify-app success）。
 - **未真机验**：通知样式 / 模板进度条 / 按钮折叠 / 权限弹框 / 去设置返回 / 常驻通知可被清理；`isSupportTemplate` 真机返回值；
   通知按钮 → WantAgent → App 内确认链路；深色跟随系统与启动不白闪；Canvas 环/速度曲线帧率；折叠后的长列表帧率；大字体布局。
 
@@ -311,7 +351,7 @@ node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，�
 - **回归测试**（+3 unit）：`CardLayout` 六行基线不交叠 / 行框 ≥ 字号 / 总高度 ≤ 158 预算（2x2、2x4）；`TaskWidgetCard` 六行顺序与 `lineHeight` 使用、长文件名省略、右栏/刷新几何未变、无硬编码黑白；ETA 文案口径（正常/缺失/NaN/多档秒数）、公式与 App 详情一致、链路 `etaSeconds` 三处。
 - **测试**：`node tests/unit.test.cjs` → **90 / 90**；`node tests/integration.test.cjs` → **40 / 40**；合计 **130 全过**。未回归：手动刷新本次运行口径、无自动后台刷新、一次性下发、横幅、ETA、Dock 无药丸。
 - **版本**：0.2.3 / versionCode 100013（AppScope/app.json5、SettingsPage 关于与日志导出同步）。
-- **产物**：`OpenListSync-v0.2.3-test.hap`，**1,780,889 bytes**，sha256 `638aaa1120332f4c699e23e9fd0d81ee04c118f18a54399bda7ff65fb13159c5`，signing-molisync 签名（`verify-app success`）。
+- **产物**：`OpenListSync-v0.2.3-test.hap`，**1,780,889 bytes**，sha256 `638aaa1120332f4c699e23e9fd0d81ee04c118f18a54399bda7ff65fb13159c5`，调试签名（`verify-app success`）。
 - **未真机验**：卡片 158vp 高是官方文档样例 → 真机不同机型实际高度/字体放大（大字体）下六行是否仍不重叠；`lineHeight` 在真机 ArkUI 文本渲染的精确行框；长文件名省略号观感；深色模式；宽版去掉「茉莉同步」标题行后的观感；`etaSeconds` 经 `publishLive` / 手动刷新到卡片的时延。
 
 ## 第十四轮：修复桌面卡片手动刷新无效（0.2.2）
@@ -320,7 +360,7 @@ node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，�
 - **修复**：只按**本次运行**对账。新增 `RunScope { taskId, runId, serverId, startedAt, endedAt, dispatchTotal, tids }` 随运行落盘；`buildRunScopedSnapshot` 先按本次运行 tids 集合，ID 丢失按 源/目标路径 + 本次运行时间窗（±5 分钟余量）匹配，**总数固定为本次下发数**、不超 dispatchTotal、不算历史；App 详情 `Runtime` 三处查询同口径；`serverMissing` 直接跳过不写回；写服务器进度时 `clearLive` + `liveFor` 时间比较；失败原因分类（连不上 / 登录失效 / 无任务）保留旧数据；成功提示「已更新 N 条」。
 - **诊断**：`CardRefreshDiag { at, result, reason, count }`（无 token / 地址）；设置页桌面卡片区显示「最近一次桌面卡片手动刷新：…」；导出操作日志头部同样输出。
 - **测试**：87 单测 + 40 集成 = 127 全过（第十四轮 +7 单测、+2 集成）。
-- **产物**：`OpenListSync-v0.2.2-test.hap`，1,764,300 bytes，sha256 `e5e59f9de1b9951bc43bc175cb97b4252fddaaa537c0143648842c4ee99fc653`，signing-molisync 签名（verify-app success）。
+- **产物**：`OpenListSync-v0.2.2-test.hap`，1,764,300 bytes，sha256 `e5e59f9de1b9951bc43bc175cb97b4252fddaaa537c0143648842c4ee99fc653`，调试签名（verify-app success）。
 - **未真机验**：卡片点击→FormExtensionAbility→HTTP→updateForm 时延、AssetStore 在卡片进程读 token、跨进程 preferences、失败态显示等。
 
 ## 第十三轮：桌面卡片右下角手动刷新按钮（0.2.1，覆盖自动刷新要求）
@@ -351,7 +391,7 @@ node tests/integration.test.cjs  # 40 个集成测试（local mock OpenList，�
   验收修复：SettingsPage 无「30 分钟 / 定时兜底刷新」过时文案、刷新按钮热区 ≥40×32vp（2x2/2x4 几何不变）。
 - **产物**：`OpenListSync-v0.2.1-test.hap`，1,719,387 bytes，sha256 `5e348f1df793a043790c505ff46f934673e8ae945cb4fd04bda05baa72d4fa49`，
   （验收修复后重签：**1,718,884 bytes，sha256 `be6f1031db709146eea911d166b2ee1a5aa53090c97786defa457edef085ac05`**）
-  signing-molisync 签名（`verify-app`：Find Hap Signing Block success v3 block 3 / profile type debug /
+  调试签名（`verify-app`：Find Hap Signing Block success v3 block 3 / profile type debug /
   verify codesign success / Digest verify result true SHA-256 / verify permission sign success / verify-app success）。
 - **未真机验**：卡片按钮在真机的实际排版/点击、message→onFormEvent→HTTP→updateForm 的时延与 10 秒生命周期内完成度、
   AssetStoreKit 在 FormExtensionAbility 里读取 token、深色模式、刷新中禁用态等（全部仅静态 + 编译 + Node 测试）。

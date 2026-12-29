@@ -62,7 +62,7 @@ export struct ServerManage {
   build() {
     Column() {
       Row() {
-        Button() { SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(22).fontColor([$r('sys.color.icon_primary')]) }
+        Button() { SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(24).fontColor([$r('sys.color.icon_primary')]) }
           .width(44).height(44).backgroundColor(Color.Transparent).onClick(() => this.onClose())
         Text('服务器管理').fontSize(20).fontWeight(700).fontColor($r('sys.color.font_primary'))
         Blank()
@@ -119,6 +119,7 @@ export struct ServerManage {
       }
       .layoutWeight(1).width('100%').padding({ left: 16, right: 16 })
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
 
       if (this.servers.length === 0) {
         Column({ space: 8 }) {

@@ -1,4 +1,4 @@
-// 茉莉同步 · 桌面服务卡片（2x2 / 2x4 宽版）—— 第十三轮：右下角手动刷新按钮。
+// Moli List · 桌面服务卡片（2x2 / 2x4 宽版）—— 第十三轮：右下角手动刷新按钮。
 // 本轮不设任何定时刷新（form_config.json updateEnabled=false / updateDuration=0）：
 // 只有用户点右下角「刷新」才由 postCardAction message 事件触发 FormExtensionAbility 的
 // onFormEvent 去只读查一次 OpenList（不打开 App、不运行任务）；刷新中按钮禁用防连点。
@@ -6,10 +6,9 @@
 // 卡片自己不长驻轮询，只在顶部标注「更新时间」。
 // 左侧大区：当前进行中任务进度（任务名 / 百分比 / 已完成·总数 / 进度条 / 当前文件 / 本次预计完成 / 点按提示 逐行）；
 //          无进行中时显示空闲 + 上次结果。点左侧只读进 App 详情，绝不运行。
-// 右侧小栏：每个同步任务一栏（状态点 + 任务名 + 运行按钮）；点栏身只读进详情；
-//          点运行按钮只带 taskId 打开 App —— 由 App 内统一防重复预检 + 确认后才入队。
+// 右侧小栏：固定标题和刷新区，中间纵向滚动。进行中任务只读，空闲任务的运行按钮交给 App 预检与确认。
 import { WidgetTaskRow } from '../WidgetModel';
-import { CardLeftSpec, cardLeftSpec } from '../CardLayout';
+import { CardLeftSpec, cardLeftSpec, CardRightSpec, cardRightSpec } from '../CardLayout';
 
 interface CardActionParams {
   molisyncCardAction?: string;
@@ -45,7 +44,6 @@ struct TaskWidgetCard {
   @LocalStorageProp('leftHintText') leftHintText: string = '点按查看任务 · 只读';
   @LocalStorageProp('taskRowsJson') taskRowsJson: string = '[]';
   @LocalStorageProp('taskCount') taskCount: string = '0';
-  @LocalStorageProp('moreText') moreText: string = '';
   @LocalStorageProp('refreshState') refreshState: string = 'idle';
   @LocalStorageProp('refreshText') refreshText: string = '刷新';
   @LocalStorageProp('refreshDisabled') refreshDisabled: string = '0';
@@ -71,12 +69,24 @@ struct TaskWidgetCard {
     return [];
   }
 
-  private rowLimit(): number {
-    return this.dimension === '2*4' ? 5 : 3;
-  }
-
   private isCompact(): boolean {
     return this.dimension !== '2*4';
+  }
+
+  private rightSpec(): CardRightSpec {
+    return cardRightSpec(this.dimension);
+  }
+
+  private refreshNotice(compact: boolean): string {
+    if (!compact || this.refreshState !== 'failed') return this.refreshNoticeText;
+    const clockStart = this.refreshNoticeText.lastIndexOf(' ');
+    return clockStart >= 0 ? `失败 ${this.refreshNoticeText.slice(clockStart + 1)}` : '更新失败';
+  }
+
+  private rowStatus(row: WidgetTaskRow): string {
+    if (row.percentText.length === 0) return row.stateText;
+    const label = this.isCompact() && row.stateKey === 'live' ? '执行' : row.stateText;
+    return `${label}${this.isCompact() ? '' : ' '}${row.percentText}`;
   }
 
   private rowColor(key: string): ResourceColor {
@@ -107,6 +117,11 @@ struct TaskWidgetCard {
   }
 
   private tapRun(row: WidgetTaskRow): void {
+    if (row.inProgress) {
+      this.tapRow(row);
+      return;
+    }
+    if (!row.enabled) return;
     // 第十二轮：卡片上不直接下发。只把 taskId 交给 App，由 App 做服务器防重复预检 → 确认 → 才入队。
     const arg: CardActionArg = {
       action: 'router', bundleName: 'com.molisync.app', abilityName: 'EntryAbility',
@@ -129,26 +144,24 @@ struct TaskWidgetCard {
   @Builder
   refreshButton(compact: boolean) {
     Button() {
-      Row({ space: 3 }) {
+      Row({ space: 2 }) {
         SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-          .fontSize(compact ? 11 : 13)
+          .fontSize(compact ? 12 : 13)
           .fontColor([this.refreshState === 'failed' ? '#E5484D' : $r('sys.color.brand')])
-        Text(this.refreshText)
-          .fontSize(compact ? 9 : 10)
+        Text(this.refreshDisabled === '1' ? '刷新中' : this.refreshText)
+          .fontSize(compact ? 8 : 10)
           .fontColor(this.refreshState === 'failed' ? '#E5484D' : $r('sys.color.brand'))
           .maxLines(1)
       }
-      .alignItems(VerticalAlign.Center)
+      .width('100%').height(this.rightSpec().refreshHeight)
+      .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+      .borderRadius(this.rightSpec().refreshHeight / 2)
+      .backgroundColor($r('sys.color.comp_background_secondary'))
+      .border({ width: 1, color: $r('sys.color.comp_divider') })
     }
-    .height(compact ? 22 : 26)
-    // 第十三轮验收修复：只放大热区（不改图标大小/不占布局高度），
-    // 视觉按钮最小宽 48/56vp、热区 32vp 高（≥ 40×32vp），向下扩伸手感更好且不会压到上方任务小栏的「运行」按钮。
-    .constraintSize({ minWidth: compact ? 48 : 56 })
-    .responseRegion({ x: 0, y: 0, width: '100%', height: 32 })
-    .padding({ left: compact ? 6 : 9, right: compact ? 6 : 9 })
-    .borderRadius(compact ? 11 : 13)
-    .backgroundColor($r('sys.color.comp_background_secondary'))
-    .border({ width: 1, color: $r('sys.color.comp_divider') })
+    .width(this.rightSpec().refreshWidth).height(this.rightSpec().refreshTouchHeight)
+    .padding(0)
+    .backgroundColor(Color.Transparent)
     .enabled(this.refreshDisabled !== '1')
     .opacity(this.refreshDisabled === '1' ? 0.55 : 1)
     .accessibilityText(this.refreshDisabled === '1' ? '刷新中' : '手动刷新任务进度')
@@ -156,15 +169,36 @@ struct TaskWidgetCard {
   }
 
   @Builder
+  refreshNoticeTextItem(compact: boolean) {
+    Text(this.refreshNotice(compact))
+      .fontSize(9).lineHeight(12)
+      .fontColor(this.refreshState === 'failed' ? '#E5484D' : $r('sys.color.font_tertiary'))
+      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      .accessibilityText(this.refreshNoticeText)
+  }
+
+  @Builder
   refreshBar(compact: boolean) {
-    Row({ space: 6 }) {
-      Text(this.refreshNoticeText)
-        .fontSize(9)
-        .fontColor(this.refreshState === 'failed' ? '#E5484D' : $r('sys.color.font_tertiary'))
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-      this.refreshButton(compact)
+    Column() {
+      if (compact) {
+        Row() {
+          this.refreshNoticeTextItem(true)
+        }
+        .width('100%').height(this.rightSpec().stackedNoticeHeight).justifyContent(FlexAlign.End)
+      }
+      Row({ space: 4 }) {
+        if (!compact) {
+          Row() {
+            this.refreshNoticeTextItem(false)
+          }
+          .layoutWeight(1)
+        }
+        this.refreshButton(compact)
+      }
+      .width('100%').height(this.rightSpec().refreshTouchHeight)
+      .justifyContent(FlexAlign.End).alignItems(VerticalAlign.Center)
     }
-    .width('100%').alignItems(VerticalAlign.Center)
+    .width('100%').height(this.rightSpec().stackedNoticeHeight + this.rightSpec().refreshTouchHeight)
   }
 
   // 第十五轮：左侧文本列的统一几何（行高 / 字号 / 行间距）来自纯逻辑 CardLayout.ets，
@@ -238,110 +272,100 @@ struct TaskWidgetCard {
 
   @Builder
   taskRowItem(row: WidgetTaskRow) {
-    Row({ space: this.isCompact() ? 2 : 4 }) {
-      SymbolGlyph($r('sys.symbol.circle_fill'))
-        .fontSize(this.isCompact() ? 6 : 8).fontColor([this.rowColor(row.stateKey)])
-      Column({ space: 0 }) {
-        Text(row.name)
-          .fontSize(this.isCompact() ? 10 : 11).fontColor($r('sys.color.font_primary'))
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-        if (!this.isCompact() && row.stateText.length > 0) {
-          Text(row.percentText.length > 0 ? `${row.stateText} ${row.percentText}` : row.stateText)
-            .fontSize(9).fontColor(this.rowColor(row.stateKey))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+    Row({ space: this.isCompact() ? 1 : 4 }) {
+      Column() {
+        Row({ space: 1 }) {
+          SymbolGlyph($r('sys.symbol.circle_fill'))
+            .fontSize(12).fontColor([this.rowColor(row.stateKey)])
+          Text(row.name)
+            .fontSize(this.isCompact() ? 10 : 11).lineHeight(12).fontColor($r('sys.color.font_primary'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         }
+        .width('100%').height(12)
+        Text(this.rowStatus(row))
+          .fontSize(this.isCompact() ? 8 : 9).lineHeight(10).fontColor(this.rowColor(row.stateKey))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
       }
-      .layoutWeight(1).alignItems(HorizontalAlign.Start)
+      .layoutWeight(1).height('100%').justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Start)
       .onClick(() => this.tapRow(row))
 
       Button() {
-        SymbolGlyph($r('sys.symbol.play_fill')).fontSize(this.isCompact() ? 10 : 12)
-          .fontColor([$r('sys.color.font_on_primary')])
+        if (row.inProgress) {
+          SymbolGlyph($r('sys.symbol.info_circle')).fontSize(12)
+            .fontColor([$r('sys.color.font_on_primary')])
+        } else {
+          SymbolGlyph($r('sys.symbol.play_fill')).fontSize(12)
+            .fontColor([$r('sys.color.font_on_primary')])
+        }
       }
-      .width(this.isCompact() ? 22 : 26).height(this.isCompact() ? 22 : 26)
-      .borderRadius(this.isCompact() ? 11 : 13).padding(0)
+      .width(this.rightSpec().taskButtonSize).height(this.rightSpec().taskButtonSize)
+      .borderRadius(this.rightSpec().taskButtonSize / 2).padding(0)
       .backgroundColor($r('sys.color.brand'))
-      .opacity(row.enabled ? 1 : 0.35)
-      .enabled(row.enabled)
-      .accessibilityText(`运行 ${row.name}`)
+      .opacity(row.enabled || row.inProgress ? 1 : 0.35)
+      .enabled(row.enabled || row.inProgress)
+      .accessibilityText(row.inProgress ? `查看进度 ${row.name}，只读` : `运行 ${row.name}`)
       .onClick(() => this.tapRun(row))
     }
-    .width('100%').alignItems(VerticalAlign.Center)
+    .width('100%').height(this.rightSpec().taskRowHeight).alignItems(VerticalAlign.Center)
   }
 
   @Builder
   taskColumn(compact: boolean) {
-    Column({ space: 4 }) {
-      if (compact) {
-        Text(this.updatedText).fontSize(9).fontColor($r('sys.color.font_tertiary')).maxLines(1).width('100%')
-      } else {
-        Row({ space: 4 }) {
-          Text(`任务 ${this.taskCount}`).fontSize(10).fontColor($r('sys.color.font_tertiary')).layoutWeight(1)
-          Text(this.updatedText).fontSize(9).fontColor($r('sys.color.font_tertiary')).maxLines(1)
-        }
-        .width('100%').alignItems(VerticalAlign.Center)
+    Column() {
+      Row({ space: compact ? 2 : 4 }) {
+        Text(`任务 ${this.taskCount}`)
+          .fontSize(compact ? 8 : 10).fontColor($r('sys.color.font_tertiary'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        Text(compact ? this.updatedText.replace(' 更新', '') : this.updatedText)
+          .fontSize(compact ? 8 : 9).fontColor($r('sys.color.font_tertiary')).maxLines(1)
+          .accessibilityText(this.updatedText)
       }
+      .width('100%').height(this.rightSpec().titleHeight).alignItems(VerticalAlign.Center)
 
-      if (this.rows().length === 0) {
-        Text('还没有同步任务').fontSize(11).fontColor($r('sys.color.font_tertiary'))
-          .maxLines(2).width('100%')
-      } else {
-        ForEach(this.rows().slice(0, this.rowLimit()), (row: WidgetTaskRow) => {
-          this.taskRowItem(row)
-        }, (row: WidgetTaskRow) => `${row.taskId}:${row.stateKey}:${row.percentText}`)
-        if (this.moreText.length > 0) {
-          Text(this.moreText).fontSize(9).fontColor($r('sys.color.font_tertiary')).maxLines(1).width('100%')
+      List() {
+        if (this.rows().length === 0) {
+          ListItem() {
+            Text('还没有同步任务').fontSize(compact ? 9 : 11).fontColor($r('sys.color.font_tertiary'))
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }
+          .height(this.rightSpec().taskRowHeight)
+        } else {
+          ForEach(this.rows(), (row: WidgetTaskRow) => {
+            ListItem() {
+              this.taskRowItem(row)
+            }
+            .height(this.rightSpec().taskRowHeight)
+          }, (row: WidgetTaskRow) => `${row.taskId}:${row.name}:${row.stateKey}:${row.percentText}:${row.enabled}`)
         }
       }
-      Blank()
-      if (!compact) {
-        Text('点运行 = 打开 App 预检后确认').fontSize(9).fontColor($r('sys.color.font_tertiary'))
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-      }
+      .width('100%').layoutWeight(1).listDirection(Axis.Vertical).clip(true)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
+
+      this.refreshBar(compact)
     }
     .layoutWeight(compact ? 1 : 2).height('100%').alignItems(HorizontalAlign.Start)
     .padding({ left: compact ? 4 : 8 }).border({ width: { left: 1 }, color: $r('sys.color.comp_divider') })
   }
 
   @Builder
-  squareLayout() {
-    Column({ space: 4 }) {
-      Row({ space: 8 }) {
-        this.leftBlock(true)
-        this.taskColumn(true)
+  cardLayout(compact: boolean) {
+    Row({ space: compact ? 8 : 10 }) {
+      Row() {
+        this.leftBlock(compact)
       }
-      .width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
-      // 右下角：手动刷新按钮（2x2 也有）
-      this.refreshBar(true)
+      .layoutWeight(compact ? 1 : 3).height('100%').alignItems(VerticalAlign.Top)
+      .padding({ bottom: this.leftSpec().sectionGap + this.leftSpec().refreshBarHeight })
+      this.taskColumn(compact)
     }
-    .width('100%').height('100%').padding(12).alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  wideLayout() {
-    Column({ space: 4 }) {
-      // 第十五轮：原顶部「茉莉同步 + 更新时间」独立标题行已移除（任务小栏已有「任务 N · HH:MM 更新」），
-      // 把高度让给左侧六行文本，保证 158vp 高的宽卡里每行都有足够行高、互不重叠。
-      Row({ space: 10 }) {
-        this.leftBlock(false)
-        this.taskColumn(false)
-      }
-      .width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
-      // 右下角：手动刷新按钮（4x2 也有）
-      this.refreshBar(false)
-    }
-    .width('100%').height('100%').padding(16).alignItems(HorizontalAlign.Start)
+    .width('100%').height('100%').padding(this.leftSpec().outerPadding).alignItems(VerticalAlign.Top)
   }
 
   build() {
     Stack() {
-      if (this.dimension === '2*4') {
-        this.wideLayout()
-      } else {
-        this.squareLayout()
-      }
+      this.cardLayout(this.isCompact())
     }
-    .width('100%').height('100%')
+    .width('100%').height('100%').clip(true)
     .backgroundColor($r('sys.color.background_primary'))
   }
 }

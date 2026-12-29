@@ -120,7 +120,7 @@ export struct ServerEditor {
   build() {
     Column() {
       Row() {
-        Button() { SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(22).fontColor([$r('sys.color.icon_primary')]) }
+        Button() { SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(24).fontColor([$r('sys.color.icon_primary')]) }
           .width(44).height(44).backgroundColor(Color.Transparent).onClick(() => this.onClose())
         Text(this.editing ? '编辑服务器' : '添加服务器').fontSize(20).fontWeight(700).fontColor($r('sys.color.font_primary'))
         Blank()
@@ -189,6 +189,7 @@ export struct ServerEditor {
           }
         }.width('100%').padding({ left: 16, right: 16, bottom: 24 })
       }.layoutWeight(1).scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
     }
     .width('100%').height('100%')
     .padding({ top: this.statusInset + 6, bottom: this.navInset + 6, left: 8, right: 8 })

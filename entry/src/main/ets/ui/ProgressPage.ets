@@ -8,8 +8,9 @@ import { classifyFailure, FailureGuide } from '../model/FailureGuide';
 import { DetailRowDataSource, StringDataSource } from './LazyItems';
 import { itemStatusLabel, itemStatusColor, phaseLabel } from './UiUtil';
 import { ServerInProgressProbe } from '../sync/ServerProgress';
-import { progressRingData, speedChartPoints, formatSpeedMBps, niceSpeedAxisMax,
-  speedAxisTicks, speedCurvePeak, hasEnoughSpeedData, SpeedSample } from '../model/ProgressRingModel';
+import { progressRingData, speedChartPoints, formatSpeedMBps, speedAxisMax,
+  speedAxisTicks, speedCurvePeak, hasEnoughSpeedData, speedSampleIntervalMs,
+  SPEED_WINDOW_MS, SpeedSample } from '../model/ProgressRingModel';
 import { paletteFor } from '../model/ThemeModel';
 import { DetailRow, buildDetailRows, countVisibleItems, countFolderRows, toggleCollapsed } from '../model/DetailGroups';
 import { PAUSE_CONFIRM_TITLE, PAUSE_CONFIRM_MESSAGE, PAUSE_CONFIRM_NEGATIVE, PAUSE_CONFIRM_POSITIVE,
@@ -100,6 +101,11 @@ export struct ProgressPage {
       runtime.addListener(this.listener);
       // 进入作业详情：主动向 OpenList 查询复制任务进度（undone/done）。
       this.refreshFromServer();
+    }
+    if (this.recordId.length === 0 && this.serverTid.length === 0) {
+      // 第二十二轮：重进详情 → 下一次观测只当基线（曲线在该处断线），不把离开这段的空档摊成速度。
+      const sid = this.snap.taskId.length > 0 ? this.snap.taskId : this.taskId;
+      if (sid.length > 0) runtime.beginSpeedSession(sid);
     }
     this.speedSamples = runtime.speedSamplesFor(this.snap.taskId.length > 0 ? this.snap.taskId : this.taskId).slice();
     this.pushSpeedSample(this.snap);
@@ -357,9 +363,12 @@ export struct ProgressPage {
     }
   }
 
-  // 第十八轮：速度曲线（近 3 分钟采样点折线，平均/瞬时双线）——
-  // 真采样数据（每次轮询的 时间 + 已完成字节）；带纵轴刻度（0 / 半 / 上界，单位 MB/s）与峰值标注。
-  // 采样不足 2 次 → 不画假线（页面显示「采集中」占位）。
+  // 第二十二轮：速度曲线（近 3 分钟）——
+  //   · 绿线「瞬时」= 最近 3 个有效原始速度的中位数（SpeedSampler 的点）
+  //   · 蓝线「平均」= 近 3 分钟滚动平均（窗口内增量字节 ÷ 窗口实际时长）
+  //   · 横轴固定为最近 3 分钟（按真实时间戳映射）；gap=true 的点前断线（moveTo），不伪造连续数据
+  //   · 纵轴上限 = max(平滑瞬时, 滚动平均) × 1.2 取整（初期异常尖峰不得撑爆纵轴）
+  //   · 顶部刻度 / 峰值标注都留出上边距（不裁切）；峰值只标一次 = 平滑瞬时峰值（绿线最大值）
   private drawSpeedChart(): void {
     if (!this.speedReady) return;
     const ctx = this.speedCtx;
@@ -368,15 +377,17 @@ export struct ProgressPage {
     ctx.clearRect(0, 0, w, h);
     if (!hasEnoughSpeedData(this.speedSamples)) return;
     const peak = speedCurvePeak(this.speedSamples);
-    const axisMax = niceSpeedAxisMax(peak);
+    const axisMax = speedAxisMax(this.speedSamples);
     if (axisMax <= 0) return;
     const pal = paletteFor(this.darkMode);
-    const gutter = 46;                 // 左侧留给纵轴刻度文案（MB/s）
+    const gutter = 50;        // 左侧留给纵轴刻度文案（MB/s）
+    const top = 14;           // 顶部留白：顶部刻度文字 + 峰值标注完整可见（不裁切）
+    const bottom = h - 6;     // 底部留白：0 刻度文字不裁切
     const plotW = w - gutter;
-    const plotH = h - 14;              // 顶部留给峰值标注
+    const plotH = bottom - top;
     if (plotW <= 10 || plotH <= 10) return;
-    const avgPts = speedChartPoints(this.speedSamples, plotW, plotH, 'avg', axisMax);
-    const nowPts = speedChartPoints(this.speedSamples, plotW, plotH, 'now', axisMax);
+    const avgPts = speedChartPoints(this.speedSamples, plotW, plotH, 'avg', axisMax, SPEED_WINDOW_MS);
+    const nowPts = speedChartPoints(this.speedSamples, plotW, plotH, 'now', axisMax, SPEED_WINDOW_MS);
     if (avgPts.length < 2) return;
 
     // 纵轴刻度：0 / 一半 / 上界（单位 MB/s）+ 横向参考线
@@ -388,35 +399,46 @@ export struct ProgressPage {
     ctx.lineWidth = 1;
     const ticks: number[] = speedAxisTicks(axisMax);
     for (let i = 0; i < ticks.length; i++) {
-      const ty = plotH - (ticks[i] / axisMax) * plotH;
+      const ty = bottom - (ticks[i] / axisMax) * plotH;
       ctx.beginPath();
       ctx.moveTo(gutter, ty);
       ctx.lineTo(w, ty);
       ctx.stroke();
       ctx.fillText(formatSpeedMBps(ticks[i]), 0, ty);
     }
-    // 峰值标注（右上）
+    // 峰值标注（右上，只此一处；= 平滑瞬时峰值）
     ctx.textAlign = 'right';
-    ctx.fillText(`峰值 ${formatSpeedMBps(peak)}`, w, 4);
+    ctx.fillText(`峰值 ${formatSpeedMBps(peak)}`, w, top / 2);
 
-    // 平均（蓝）/ 瞬时（绿）两条折线
+    // 平均（蓝）/ 瞬时（绿）两条折线；gap=true → 断线（moveTo），不连成假连续曲线
     ctx.lineWidth = 2;
     ctx.strokeStyle = pal.speedAvg;
     ctx.beginPath();
     for (let i = 0; i < avgPts.length; i++) {
       const x = gutter + avgPts[i].x;
-      if (i === 0) ctx.moveTo(x, avgPts[i].y);
-      else ctx.lineTo(x, avgPts[i].y);
+      const y = top + avgPts[i].y;
+      if (i === 0 || avgPts[i].gap === true) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
     }
     ctx.stroke();
     ctx.strokeStyle = pal.speedNow;
     ctx.beginPath();
     for (let i = 0; i < nowPts.length; i++) {
-      const nx = gutter + nowPts[i].x;
-      if (i === 0) ctx.moveTo(nx, nowPts[i].y);
-      else ctx.lineTo(nx, nowPts[i].y);
+      const x = gutter + nowPts[i].x;
+      const y = top + nowPts[i].y;
+      if (i === 0 || nowPts[i].gap === true) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
     }
     ctx.stroke();
+  }
+
+  // 采样间隔文案：按真实时间戳算出来的中位间隔（不再是固定的「每 1 秒」）。
+  private speedIntervalText(): string {
+    const ms = speedSampleIntervalMs(this.speedSamples);
+    if (ms <= 0) return '—';
+    if (ms < 1000) return `${Math.round(ms)} 毫秒`;
+    const sec = ms / 1000;
+    return sec >= 10 ? `${Math.round(sec)} 秒` : `${sec.toFixed(1)} 秒`;
   }
 
   private nowMs(): number { return Date.now(); }
@@ -495,7 +517,17 @@ export struct ProgressPage {
   private showSpeedHelp(): void {
     AlertDialog.show({
       title: '速度与预计时间怎么算？',
-      message: '平均（有效）速度 = 本次已完成字节 ÷ 已用时（从本次运行开始算）。\n瞬时速度 = 相邻两次轮询采样的已完成字节差 ÷ 时间差，做指数平滑并单次封顶防尖峰；这次没传新字节就显示 0（有 2 次采样就出数，不再长期显示 —）。\n速度曲线画近 3 分钟采样点（平均 / 瞬时双线），纵轴刻度与峰值标注单位 MB/s；不足 2 次采样显示「采集中」，不画假线。\n重开 App 后曲线从新采样开始。\n本次预计还需 = 本次总剩余字节 ÷ 平均速度；剩余 = 所有等待文件大小 + 进行中文件未传部分（大小 × (1 - 进度)）。\n本次预计完成 = 现在 + 本次预计还需。\n速度过低（< 1 KB/s）或估算超过 24 小时时显示「估算中」。\n当前文件卡片里的「单文件预计还需」只按当前文件算，与本次总预计无关。',
+      message: '口径（第二十二轮）：\n' +
+        '· 已传输字节 = 已同步文件大小（每个只计一次）+ 进行中文件 × 进度%；跳过文件不计。\n' +
+        '· 基线：进入详情 / 重开 App 的第一次观测只当基线，不产生速度点。\n' +
+        '· 瞬时（绿线）= 相邻两次观测的字节差 ÷ 实际经过时间（单调时钟），再取最近 3 个有效原始值的中位数。\n' +
+        '· 平均（蓝线与下方「近3分钟平均」数字）= 近 3 分钟滚动平均 = 窗口内字节增量 ÷ 窗口实际时长。\n' +
+        '· 轮询间隔异常拉长（> max(10 秒, 3×最近间隔中位数)）、字节回退或跳变超过剩余总量 → 丢弃该采样、重置基线、曲线断线。\n' +
+        '· 纵轴上限 = max(平滑瞬时, 滚动平均) × 1.2 取整；峰值 = 平滑瞬时峰值（绿线最大值，只标一次）。\n' +
+        '· 本次预计还需 = 本次总剩余字节 ÷ 近 3 分钟滚动平均（样本足够时）；剩余 = 所有等待文件大小 + 进行中文件未传部分。\n' +
+        '· 单文件预计用同一滚动平均速度；样本不足或速度为 0 → 「估算中」。\n' +
+        '· 暂停时停止采样、速度归零，ETA 显示已暂停 / 估算中。\n' +
+        '· 重开 App 后曲线从新采样开始。',
       confirm: { value: '知道了', action: () => {} }
     });
   }
@@ -613,12 +645,12 @@ export struct ProgressPage {
   folderRow(row: DetailRow) {
     Row({ space: 6 }) {
       SymbolGlyph(row.collapsed ? $r('sys.symbol.chevron_right') : $r('sys.symbol.chevron_down'))
-        .fontSize(16).fontColor([$r('sys.color.font_secondary')])
+        .fontSize(24).fontColor([$r('sys.color.font_secondary')])
       SymbolGlyph($r('sys.symbol.folder')).fontSize(16).fontColor([$r('sys.color.brand')])
       Text(row.label).fontSize(13).fontWeight(700).fontColor($r('sys.color.font_primary')).layoutWeight(1)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(`完成 ${row.done} / 共 ${row.total}`).fontSize(11).fontColor($r('sys.color.font_secondary'))
-    }.width('100%').padding({ top: 8, bottom: 6 })
+    }.width('100%').padding({ top: 8, bottom: 8 })
       .onClick(() => { this.toggleFolder(row.folder); })
   }
 
@@ -663,7 +695,7 @@ export struct ProgressPage {
             Column() {
       // ---- header
       Row({ space: 4 }) {
-        Button() { SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(22).fontColor([$r('sys.color.icon_primary')]) }
+        Button() { SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(24).fontColor([$r('sys.color.icon_primary')]) }
           .width(40).height(40).backgroundColor(Color.Transparent).onClick(() => this.onClose())
         Column({ space: 1 }) {
           Text(this.snap.taskName.length > 0 ? this.snap.taskName : '执行详情')
@@ -858,13 +890,13 @@ export struct ProgressPage {
         Row({ space: 6 }) {
           Text('速度曲线（近 3 分钟）').fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
           Row().width(10).height(2).backgroundColor(paletteFor(this.darkMode).speedAvg)
-          Text('平均').fontSize(10).fontColor($r('sys.color.font_tertiary'))
+          Text('近3分平均').fontSize(10).fontColor($r('sys.color.font_tertiary'))
           Row().width(10).height(2).backgroundColor(paletteFor(this.darkMode).speedNow)
           Text('瞬时').fontSize(10).fontColor($r('sys.color.font_tertiary'))
         }.width('100%')
         Text(this.speedSamples.length > 0
-          ? `真实采样 ${this.speedSamples.length} 个点 · 峰值 ${formatSpeedMBps(speedCurvePeak(this.speedSamples))} · 重开 App 后曲线从新采样开始`
-          : '重开 App 后曲线从新采样开始：每次轮询服务器进度记录一次 时间 + 已完成字节')
+          ? `真实采样 ${this.speedSamples.length} 个点 · 约每 ${this.speedIntervalText()} 1 次 · 近 3 分钟 · 重开 App 后曲线从新采样开始`
+          : '采样中…重开 App 后曲线从新采样开始：每次轮询服务器进度记录一次 时间 + 已完成字节')
           .fontSize(10).fontColor($r('sys.color.font_tertiary')).width('100%')
         if (hasEnoughSpeedData(this.speedSamples)) {
           Canvas(this.speedCtx).width('100%').height(84)
@@ -879,7 +911,7 @@ export struct ProgressPage {
         Row({ space: 6 }) {
           Row({ space: 3 }) {
             SymbolGlyph($r('sys.symbol.stopwatch_1')).fontSize(14).fontColor([$r('sys.color.font_secondary')])
-            Text(`平均 ${this.speedTextEst(this.snap.speedAvg)}`).fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+            Text(`近3分钟平均 ${this.speedTextEst(this.snap.speedAvg)}`).fontSize(12).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
           }.layoutWeight(1)
           Row({ space: 3 }) {
             SymbolGlyph($r('sys.symbol.stopwatch_1')).fontSize(14).fontColor([$r('sys.color.font_secondary')])
@@ -1015,6 +1047,7 @@ export struct ProgressPage {
           ListItem() { Row().width('100%').height(8) }
         }
         .width('100%').height('100%').scrollBar(BarState.Off).cachedCount(8)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
       }
       .layoutWeight(1).width('100%')
       .onRefreshing(() => { this.refreshFromServer(); })
@@ -1067,7 +1100,7 @@ export struct ProgressPage {
           // 「服务器任务」只读查看：没有本机同步任务可重试，只给返回。
           Button() {
             Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18).fontColor([$r('sys.color.font_primary')])
+              SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(24).fontColor([$r('sys.color.font_primary')])
               Text('返回').fontSize(14).fontColor($r('sys.color.font_primary'))
             }
           }.height(44).layoutWeight(1).borderRadius(22)
@@ -1104,7 +1137,7 @@ export struct ProgressPage {
             .onClick(() => this.retryFailed())
           Button() {
             Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(18).fontColor([$r('sys.color.font_primary')])
+              SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(24).fontColor([$r('sys.color.font_primary')])
               Text('返回').fontSize(14).fontColor($r('sys.color.font_primary'))
             }
           }.height(44).layoutWeight(1).borderRadius(22)

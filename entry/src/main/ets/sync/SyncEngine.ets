@@ -5,7 +5,7 @@ import { SyncTask, RunItem, RunLog, RunSnapshot, RunRecord, ServerTaskBinding, e
 import { formatSize } from '../model/Format';
 import { SyncFileRef, SyncPlan, SyncPlanOptions, PlanEntry, DeleteEntry, CopyBatch, planSync, buildCopyBatches,
   joinRoot, parentRel, baseName, normalizeDirPath, COPY_CHUNK_SIZE, countBatchFiles } from './SyncPlanner';
-import { SpeedEstimator, EtaTracker, remainingBytesOf } from './SpeedEstimator';
+import { transferredBytesOf, remainingBytesOf } from './SpeedEstimator';
 
 export type SnapshotSink = (snapshot: RunSnapshot) => void;
 
@@ -51,8 +51,6 @@ export class SyncEngine {
   private snapshot: RunSnapshot;
   private stopped: boolean = false;
   private pausedFlag: boolean = false;
-  private speed: SpeedEstimator = new SpeedEstimator();
-  private eta: EtaTracker = new EtaTracker();
   private pausePhase: string = '';
   private itemIndex: Map<string, RunItem> = new Map();
   private onBindings?: BindingSink;
@@ -97,7 +95,6 @@ export class SyncEngine {
 
   requestStop(): void {
     if (this.stopped) return;
-    this.eta.tick(Date.now(), false);
     this.stopped = true;
     this.pausedFlag = false;
     this.snapshot.paused = false;
@@ -111,7 +108,6 @@ export class SyncEngine {
   // 取消请求失败时，条目原因会如实写「服务器端仍在传输」，不假装已停。
   requestPause(): void {
     if (this.stopped || this.pausedFlag) return;
-    this.eta.tick(Date.now(), false);
     this.pausedFlag = true;
     this.snapshot.paused = true;
     this.snapshot.pauseState = 'pausing';
@@ -122,7 +118,6 @@ export class SyncEngine {
   // 继续：清掉暂停标记，run() 会重新刷新源/目标目录、重新比对后从剩余文件续跑。
   requestResume(): void {
     if (this.stopped || !this.pausedFlag) return;
-    this.eta.tick(Date.now(), false);
     this.pausedFlag = false;
     this.snapshot.paused = false;
     this.snapshot.pauseState = '';
@@ -171,36 +166,21 @@ export class SyncEngine {
       ? Math.round(((synced + skipped + failed + partial) / this.snapshot.total) * 100) : 0;
     if (this.snapshot.percent > 100) this.snapshot.percent = 100;
 
-    // Bytes-based progress + speed / ETA (see sync/SpeedEstimator for the formulas).
+    // 第二十二轮：引擎只负责「本次已传输字节 / 本次剩余字节」这两个纯事实；
+    // 速度 / ETA 一律由 Runtime 的 SpeedSampler 用同一份观测（单调时钟 + syncedBytes）统一算，
+    // 引擎不再自己造「全程累计平均 / 有效传输时长」这种会被首点污染的速度口径。
     let totalBytes = 0;
-    let doneBytes = 0;
     for (const item of this.snapshot.items) {
       if (item.status === 'skipped') continue;
       totalBytes += item.size;
-      if (item.status === 'synced') doneBytes += item.size;
-      else if (item.status === 'copying') doneBytes += item.size * clampProgress(item.progress) / 100;
     }
+    const doneBytes = transferredBytesOf(this.snapshot.items);
     this.snapshot.totalBytes = totalBytes;
-    this.snapshot.syncedBytes = Math.round(doneBytes);
-    const nowMs = Date.now();
-    this.speed.add(doneBytes, nowMs);
-    // 瞬时速度：只作展示，永不参与 ETA（第八轮）。
-    this.snapshot.speedNow = this.speed.instantSpeed();
+    this.snapshot.syncedBytes = doneBytes;
     // If the server never reports byte-level progress (progress stays 0 the whole time),
-    // fall back to completed-file sizes over elapsed time and flag it as an estimate.
+    // flag the sample as an estimate (UI appends 「（估算）」).
     this.snapshot.speedEstimated = doneBytes > 0 && !hasByteProgress;
-
-    // 第八轮：本次总任务剩余字节 = 所有等待文件大小 + 进行中文件的未传部分（大小 × (1 - 进度)）。
     this.snapshot.remainingBytes = remainingBytesOf(this.snapshot.items);
-    // 有效传输时长只在真正复制（copying / retrying 且未暂停/未停止）时累计，扫描/比对/等待不算。
-    const transferring = (this.snapshot.phase === 'copying' || this.snapshot.phase === 'retrying')
-      && !this.snapshot.paused && !this.snapshot.stopRequested;
-    this.eta.tick(nowMs, transferring);
-    // 有效速度 = 已传字节 / 有效传输时长（平滑后的平均速度）；样本不足 → 估算中。
-    const etaResult = this.eta.update(this.snapshot.remainingBytes, doneBytes, nowMs);
-    this.snapshot.speedAvg = etaResult.effectiveSpeed;
-    this.snapshot.etaSeconds = etaResult.etaSeconds;
-    this.snapshot.etaAt = nowMs;
     if (current !== undefined) {
       this.snapshot.currentFile = baseName(current.relPath);
       this.snapshot.currentPath = current.relPath;
@@ -952,8 +932,6 @@ export class SyncEngine {
     this.snapshot.phase = 'refreshing';
     this.stopped = false;
     this.pausedFlag = false;
-    this.speed.reset();
-    this.eta.reset();
     this.snapshot.pausedAt = 0;
     this.itemIndex = new Map<string, RunItem>();
     this.log(`开始运行「${this.task.name}」`);
@@ -968,7 +946,6 @@ export class SyncEngine {
         if (outcome === 'paused') {
           this.snapshot.pauseState = 'paused';
           this.snapshot.pausedAt = Date.now();
-          this.eta.tick(Date.now(), false);
           this.log('已暂停：在途服务器任务已处理；点「继续」会重新刷新并比对目录后续跑', 'warn');
           this.emit();
           await this.waitWhilePaused();

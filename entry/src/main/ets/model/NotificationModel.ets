@@ -104,7 +104,7 @@ export function buildProgressNotification(snap: RunSnapshot): ProgressNotificati
   return {
     id: PROGRESS_NOTIFICATION_ID,
     taskId: snap.taskId,
-    title: `茉莉同步 · ${taskName}`,
+    title: `Moli List · ${taskName}`,
     text: parts.join(' · '),
     additionalText: snap.paused ? '已暂停（点按查看详情）' : '点按查看详情',
     percent: percent,

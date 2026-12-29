@@ -139,7 +139,6 @@ export class WidgetCardData {
   // ---- right small list: every sync task (serialised JSON array) ----
   taskCount: string = '0';
   taskRowsJson: string = '[]';
-  moreText: string = '';
   // ---- round 13: bottom-right manual refresh (message event → FormExtensionAbility) ----
   refreshState: string = 'idle'; // idle | refreshing | failed
   refreshText: string = '刷新';
@@ -162,11 +161,6 @@ export function dimensionFromParam(raw: string): string {
 // The card only declares 2x2 and 2x4 (wide). Anything else falls back to 2x2.
 export function normalizeDimension(raw: string): string {
   return dimensionFromParam(raw) === '2*4' ? '2*4' : '2*2';
-}
-
-// How many task rows fit on one card without overflowing (the rest becomes "还有 N 个任务").
-export function cardRowLimit(dimension: string): number {
-  return normalizeDimension(dimension) === '2*4' ? 5 : 3;
 }
 
 export function formatCardTime(ts: number): string {
@@ -351,8 +345,6 @@ export function buildWidgetCard(input: WidgetCardInput): WidgetCardData {
   const rows = buildTaskRows(tasks, progress, live);
   data.taskCount = `${rows.length}`;
   data.taskRowsJson = JSON.stringify(rows);
-  const limit = cardRowLimit(input.dimension);
-  data.moreText = rows.length > limit ? `还有 ${rows.length - limit} 个任务` : '';
 
   // 更新时间 = 最近一次服务器查询时刻（或本机实时快照时刻）。
   let updated = 0;

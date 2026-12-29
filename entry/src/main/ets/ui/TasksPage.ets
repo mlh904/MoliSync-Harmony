@@ -209,21 +209,21 @@ export struct TasksPage {
     Row({ space: 10 }) {
       Stack({ alignContent: Alignment.BottomEnd }) {
         SymbolGlyph($r('sys.symbol.cloud')).fontSize(26).fontColor([$r('sys.color.brand')])
-        SymbolGlyph($r('sys.symbol.circle_fill')).fontSize(10)
+        SymbolGlyph($r('sys.symbol.circle_fill')).fontSize(12)
           .fontColor([this.servers.length > 0 ? '#2EA44F' : $r('sys.color.icon_tertiary')])
       }.width(30).height(30)
       Column({ space: 2 }) {
         Row({ space: 5 }) {
           Text(this.activeName.length > 0 ? this.activeName : '还没有服务器').fontSize(15).fontWeight(600)
             .fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          SymbolGlyph($r('sys.symbol.circle_fill')).fontSize(9)
+          SymbolGlyph($r('sys.symbol.circle_fill')).fontSize(12)
             .fontColor([this.servers.length > 0 ? '#2EA44F' : '#8A8F98'])
         }
         Text(this.activeAddress.length > 0 ? this.activeAddress : '点击添加 OpenList 服务器').fontSize(12)
           .fontColor($r('sys.color.font_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Text(this.servers.length > 1 ? `切换 (${this.servers.length})` : '管理').fontSize(12).fontColor($r('sys.color.brand'))
-      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.icon_tertiary')])
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).fontColor([$r('sys.color.icon_tertiary')])
     }
     .width('100%').padding(12).borderRadius(18).backgroundColor($r('sys.color.background_secondary'))
     .onClick(() => this.onOpenServers())
@@ -272,7 +272,7 @@ export struct TasksPage {
             Text('进行中 · 服务器').fontSize(11).fontWeight(700).fontColor('#3E7BFA')
             Text(this.badgeSummary(task.id)).fontSize(11).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('sys.color.icon_tertiary')])
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).fontColor([$r('sys.color.icon_tertiary')])
           }.width('100%')
           Progress({ value: this.badgeFor(task.id) !== null ? this.badgeFor(task.id)!.percent : 0, total: 100, type: ProgressType.Linear })
             .width('100%').height(4)
@@ -425,6 +425,7 @@ export struct TasksPage {
             }, (task: SyncTask) => `${task.id}:${task.enabled}:${task.lastRunAt}:${task.lastRunResult}:${this.runningId === task.id}:${this.queuePosition(task.id)}:${this.rev}`)
           }
           .layoutWeight(1).width('100%').margin({ top: 10 }).scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
           .padding({ bottom: this.navInset + 92 })
         }
       }

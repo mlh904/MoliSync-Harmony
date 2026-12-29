@@ -5,7 +5,8 @@ const { test } = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const sdk = process.env.COMMAND_LINE_TOOLS_HOME || '/data/home/harmony/command-line-tools';
+const { randomUUID } = require('node:crypto');
+const sdk = process.env.COMMAND_LINE_TOOLS_HOME || path.join(require('node:os').homedir(), 'harmony', 'command-line-tools');
 const ts = require(path.join(sdk, 'hvigor/hvigor/node_modules/typescript'));
 const base = path.join(__dirname, '../entry/src/main/ets');
 
@@ -169,20 +170,26 @@ test('speed estimator: average speed and ETA formulas', () => {
   assert.equal(speed.formatEta(3600), '1 小时 0 分');
 });
 
-test('speed estimator: sliding-window instant speed is smoothed, never negative', () => {
-  const est = new speed.SpeedEstimator();
-  assert.equal(est.instantSpeed(), 0);
-  est.add(0, 1000);
-  assert.equal(est.instantSpeed(), 0);           // one sample is not enough
-  est.add(10000, 3000);                          // 10 KB over 2 s -> 5 KB/s
-  assert.equal(est.instantSpeed(), 5000);
-  est.add(20000, 4000);                          // another 10 KB in 1 s -> step up but smoothed
-  const v = est.instantSpeed();
-  assert.ok(v > 5000 && v <= 15000, 'smoothed value stays between previous and raw');
-  est.add(20000, 5000);                          // stalled: raw speed drops to 0, smoothed decays
-  assert.ok(est.instantSpeed() <= v);
-  est.reset();
-  assert.equal(est.instantSpeed(), 0);
+test('speed estimator: transferred bytes = synced once + copying by percent; skipped never counted', () => {
+  const items = [
+    { status: 'synced', size: 1000, progress: 100 },
+    { status: 'copying', size: 500, progress: 40 },   // 200
+    { status: 'skipped', size: 999, progress: 0 },
+    { status: 'waiting', size: 700, progress: 0 },
+    { status: 'failed', size: 300, progress: 0 },
+    { status: 'canceled', size: 100, progress: 0 }
+  ];
+  assert.equal(speed.transferredBytesOf(items), 1200);
+  assert.equal(speed.transferredBytesOf([{ status: 'skipped', size: 500, progress: 100 }]), 0,
+    '跳过文件绝不计入已传输字节');
+  assert.equal(speed.transferredBytesOf([{ status: 'copying', size: 100, progress: 250 }]), 100);
+  assert.equal(speed.transferredBytesOf([{ status: 'copying', size: 100, progress: -5 }]), 0);
+  // 状态回退（copying → waiting）：整体重算，不累积、不重复
+  assert.equal(speed.transferredBytesOf([{ status: 'waiting', size: 1000, progress: 0 }]), 0);
+  // 跳过文件既不算「已传输」也不算「剩余」
+  assert.equal(speed.remainingBytesOf([{ status: 'skipped', size: 500, progress: 0 }]), 0);
+  // 函数别名同口径
+  assert.equal(speed.etaSeconds(100000, 5000), 20);
 });
 
 // ---- TaskQueue (ADDENDUM: 队列) ----
@@ -326,17 +333,15 @@ test('round 12: widget card idle shows 空闲 + last result; ETA text; live wins
   assert.equal(rows[2].stateText, '上次已停止');
 });
 
-test('round 12: widget card row limit / moreText per dimension, empty tasks, progress merge helpers', () => {
+test('round 12→23: widget card sends every task in order for both sizes; empty tasks and progress merge', () => {
   const many = [];
   for (let i = 0; i < 5; i++) many.push(wTask({ taskId: 't' + i, name: '任务' + i }));
   const sq = widget.buildWidgetCard(wInput({ tasks: many, dimension: '2*2' }));
   assert.equal(sq.taskCount, '5');
-  assert.equal(sq.moreText, '还有 2 个任务');
+  assert.deepEqual(JSON.parse(sq.taskRowsJson).map(row => row.taskId), many.map(task => task.taskId));
   const wide = widget.buildWidgetCard(wInput({ tasks: many, dimension: '4*2' }));
   assert.equal(wide.dimension, '2*4');
-  assert.equal(wide.moreText, '');
-  assert.equal(widget.cardRowLimit('2*2'), 3);
-  assert.equal(widget.cardRowLimit('2*4'), 5);
+  assert.equal(wide.taskRowsJson, sq.taskRowsJson);
 
   const empty = widget.buildWidgetCard(wInput({ tasks: [], progress: [] }));
   assert.equal(empty.leftStateKey, 'idle');
@@ -493,13 +498,14 @@ test('log export: plain text includes run summary and never contains token-like 
     logs: [{ time: 1700000000000, level: 'info', text: '开始扫描 源目录' }]
   };
   const text = logExport.buildOperationLog([record], '0.1.1');
-  assert.ok(text.indexOf('茉莉同步 · 操作日志导出') === 0);
+  assert.ok(text.indexOf('Moli List · 操作日志导出') === 0);
   assert.ok(text.indexOf('电影 → NAS') >= 0);
   assert.ok(text.indexOf('结果=success') >= 0);
   assert.ok(text.indexOf('开始扫描 源目录') >= 0);
   assert.equal(/token\s*[:=]/i.test(text), false);
-  const redacted = logExport.redactSecrets('openlist token=abc123secret ok', ['abc123secret']);
-  assert.equal(redacted.indexOf('abc123secret'), -1);
+  const sample = randomUUID();
+  const redacted = logExport.redactSecrets(`before ${sample} after`, [sample]);
+  assert.equal(redacted.indexOf(sample), -1);
   assert.ok(redacted.indexOf('***') >= 0);
   assert.ok(logExport.buildOperationLog([], '0.1.1').indexOf('没有执行记录') >= 0);
 });
@@ -915,7 +921,9 @@ test('round 7: rebuild from server undone/done → statuses, percent, estimated 
   assert.ok(s.percent > 0, 'reopened detail is not reset to zero');
   assert.ok(s.percent < 100);
   assert.equal(s.speedEstimated, true, 'reopen speed is an estimate and must be labelled');
-  assert.ok(s.speedAvg > 0, 'completed bytes over elapsed time give an estimated speed');
+  assert.equal(s.speedAvg, 0, '第二十二轮：构建快照不再拿「已传字节÷已用时间」的累计平均当速度（会被首点污染）');
+  assert.equal(s.speedNow, 0);
+  assert.equal(s.etaSeconds, speed.ETA_UNKNOWN, '重开后第一次观测只当基线 → 估算中，等 SpeedSampler 采样');
   assert.equal(s.currentFile, 'a.mp4');
   assert.equal(s.currentProgress, 40);
   assert.equal(s.phase, 'copying');
@@ -1033,7 +1041,7 @@ test('round 7: monitoring phase labels and settings copy', () => {
   const settings = fs.readFileSync(path.join(base, 'ui/SettingsPage.ets'), 'utf8');
   assert.match(settings, /监控型架构/);
   assert.match(settings, /也不需要常驻后台或重保活/);
-  assert.match(settings, /0\.3\.2（versionCode 100016）/);
+  assert.match(settings, /0\.3\.6（versionCode 100020）/);
 });
 
 test('round 7: task card shows server-driven progress instead of 从未 after reopen', () => {
@@ -1078,64 +1086,55 @@ test('round 8: screenshot scale (1 synced + 10 waiting + 1 copying@8%) is ~10 mi
   assert.equal(speed.singleFileEtaSeconds(327.61 * MB8, 8, 6.36 * MB8), Math.ceil(327.61 * 0.92 / 6.36));
 });
 
-test('round 8: only the smoothed effective average speed feeds the ETA (instant speed cannot dominate)', () => {
-  const t = new speed.EtaTracker();
-  t.tick(10000, true);                 // first tick just starts the interval
-  t.tick(12000, true);                 // +2000ms effective
-  let r = t.update(4000 * MB8, 12.72 * MB8, 12000);   // 12.72MB / 2s = 6.36MB/s (sample 1)
-  assert.equal(r.sufficient, false, 'one sample is not enough → 估算中');
-  assert.equal(r.etaSeconds, speed.ETA_UNKNOWN);
-  t.tick(13000, true);                 // +1000ms → 3s total
-  r = t.update(4000 * MB8, 19.08 * MB8, 13000);       // 19.08MB / 3s = 6.36MB/s
+test('round 8→22: ETA = 本次总剩余字节 ÷ 近 3 分钟滚动平均；样本不足 → 估算中', () => {
+  const sp = load('sync/SpeedSampler');
+  const MiB = 1024 * 1024;
+  const s = new sp.SpeedSampler();
+  const remain = 4000 * MiB;
+  // 第一次观测只做基线 → 无速度、无 ETA
+  let r = s.record(0, 0, remain);
+  assert.equal(r.reason, 'baseline');
+  assert.equal(r.sufficient, false);
+  // 只有一个有效速度点（10 MB / 1 s）→ 仍不足以给 ETA
+  r = s.record(1000, 10 * MiB, remain);
+  assert.equal(r.avg, 10 * MiB);
+  assert.equal(r.sufficient, false, 'one speed point is not enough → 估算中');
+  // 第二个有效速度点 → 足够 → ETA = 剩余 ÷ 滚动平均（10 MiB/s）
+  r = s.record(2000, 20 * MiB, remain);
   assert.equal(r.sufficient, true);
-  assert.equal(r.effectiveSpeed, Math.round(6.36 * MB8));
-  assert.equal(r.etaSeconds, Math.ceil(4000 / 6.36), 'ETA = whole-task remaining ÷ smoothed average');
-  // a 23.71 MB/s instant spike exists in the speed estimator, but EtaTracker has no instant input at all
-  const inst = new speed.SpeedEstimator();
-  inst.add(0, 0);
-  inst.add(23.71 * MB8 * 1000, 1000);
-  assert.ok(inst.instantSpeed() > 20 * MB8);
-  assert.equal(t.update(4000 * MB8, 19.08 * MB8, 13000).etaSeconds, r.etaSeconds,
-    'same bytes/time → same ETA, no instant-speed shortcut');
-  assert.equal(typeof t.update, 'function');
-  assert.equal(t.update.length, 3, 'update(remainingBytes, bytesDone, nowMs) — no instant speed parameter');
+  assert.equal(r.avg, 10 * MiB);
+  assert.equal(speed.etaSeconds(remain, r.avg), Math.ceil(remain / (10 * MiB)),
+    'ETA = whole-task remaining ÷ 3-minute rolling average');
+  // ETA 只看滚动平均：即使瞬时被单点跳高，也不会被拿去算 ETA（调用方只用 r.avg）
+  assert.equal(speed.etaSeconds(remain, r.avg), Math.ceil(remain / r.avg));
+  // 速度 < 1 KB/s 或 剩余 0 → 估算中 / 即将完成
+  assert.equal(speed.etaSeconds(remain, 512), speed.ETA_UNKNOWN);
+  assert.equal(speed.etaSeconds(0, 10 * MiB), 0);
+  // 单文件预计用同一速度口径
+  assert.equal(speed.singleFileEtaSeconds(523.09 * MiB, 32, 2 * MiB),
+    Math.ceil(523.09 * 0.68 / 2));
 });
 
-test('round 8: ETA stays 估算中 while samples are insufficient and excludes scan/compare/wait time', () => {
-  const t = new speed.EtaTracker();
-  assert.equal(t.update(1e9, 1e6, 1000).etaSeconds, speed.ETA_UNKNOWN);   // no ticks → 0 effective ms
-  t.tick(1000, true);
-  t.tick(1500, true);                                                     // only 500ms → insufficient
-  assert.equal(t.update(1e9, 1e6, 1500).etaSeconds, speed.ETA_UNKNOWN);
-  // adequate effective time but only ONE speed sample → still 估算中
-  const one = new speed.EtaTracker();
-  one.tick(0, true);
-  one.tick(3000, true);                                                   // 3000ms active, sample 1
-  const r1 = one.update(1e9, 30e6, 3000);
-  assert.equal(r1.sufficient, false);
-  assert.equal(r1.etaSeconds, speed.ETA_UNKNOWN);
-  one.tick(3500, true);
-  const ok = one.update(1e9, 35e6, 3500);                                 // sample 2
-  assert.equal(ok.sufficient, true);
-  assert.ok(ok.etaSeconds > 0);
-  // scanning / comparing / paused (transferring=false) never counts as effective transfer time
-  const t2 = new speed.EtaTracker();
-  t2.tick(0, true);
-  t2.tick(1000, false);   // this 1s was transferring → counts
-  t2.tick(2000, false);   // scan/compare → does not count
-  t2.tick(3000, true);    // previous interval was NOT transferring → no add
-  t2.tick(4000, true);    // previous interval WAS transferring → +1s
-  assert.equal(t2.activeDurationMs(), 2000);
-  // ETA is smoothed (small step) rather than jumping to each raw value
-  const t3 = new speed.EtaTracker();
-  t3.tick(0, true); t3.tick(2000, true);
-  t3.update(1000 * MB8, 12.72 * MB8, 2000);
-  t3.tick(3000, true);
-  const first = t3.update(1000 * MB8, 19.08 * MB8, 3000).etaSeconds;   // raw ~ ceil(1000/6.36)=158
-  assert.equal(first, Math.ceil(1000 / 6.36));
-  t3.tick(4000, true);
-  const halved = t3.update(500 * MB8, 25.44 * MB8, 4000).etaSeconds;   // raw halves → smoothed, not halved
-  assert.ok(halved < first && halved > Math.ceil(500 / 6.36), 'smooth step, got ' + halved);
+test('round 8→22: 样本不足时 ETA 估算中；扫描/比对/暂停期不采样（source regression）', () => {
+  const sp = load('sync/SpeedSampler');
+  const s = new sp.SpeedSampler();
+  s.record(0, 0, 1e9);
+  const one = s.record(1000, 1024 * 1024, 1e9);
+  assert.equal(one.sufficient, false);
+  assert.equal(one.reason, '');
+  const rt = fs.readFileSync(path.join(base, 'ui/Runtime.ets'), 'utf8');
+  // 只在 copying / waiting / retrying 阶段采样（扫描 / 比对 / 下发 / 完成不采样）
+  assert.match(rt, /snapshot\.phase === 'copying' \|\| snapshot\.phase === 'waiting'/);
+  assert.match(rt, /snapshot\.phase === 'retrying'/);
+  // 暂停 / 停止 → 停止采样、速度归零、ETA 交回估算中
+  assert.match(rt, /if \(snapshot\.paused \|\| snapshot\.stopRequested\)/);
+  assert.match(rt, /sampler\.breakSegment\(\)/);
+  assert.match(rt, /snapshot\.speedAvg = 0;/);
+  assert.match(rt, /snapshot\.etaSeconds = ETA_UNKNOWN;/);
+  // 页面停态文案「已暂停」
+  const prog = fs.readFileSync(path.join(base, 'ui/ProgressPage.ets'), 'utf8');
+  assert.match(prog, /已暂停 · 实际用时/);
+  assert.match(prog, /暂停时刻/);
 });
 
 test('round 8: file filter "all" lists all 12 files and every filter count equals its list length', () => {
@@ -1170,19 +1169,25 @@ test('round 8: progress page copy and the reactive filter count are wired (sourc
   assert.equal(progress.includes('if (this.ds.totalCount() === 0)'), false);
   assert.match(progress, /filterRunItems\(this\.snap\.items, this\.filter\)/);
   assert.match(progress, /countRunItems\(this\.snap\.items, key\)/);
-  assert.match(progress, /averageSpeed|平均（有效）速度/);
+  assert.match(progress, /近3分钟平均/);
+  assert.match(progress, /speedIntervalText/);
 });
 
-test('round 8: engine uses whole-task remaining bytes and the effective-speed tracker (source regression)', () => {
+test('round 8→22: 引擎只出「已传输/剩余字节」，速度与 ETA 统一由 Runtime 的 SpeedSampler 算 (source regression)', () => {
   const engine = fs.readFileSync(path.join(base, 'sync/SyncEngine.ets'), 'utf8');
   assert.match(engine, /this\.snapshot\.remainingBytes = remainingBytesOf\(this\.snapshot\.items\)/);
-  assert.match(engine, /this\.eta\.update\(this\.snapshot\.remainingBytes, doneBytes, nowMs\)/);
-  assert.match(engine, /this\.snapshot\.speedNow = this\.speed\.instantSpeed\(\)/);
-  assert.equal(/etaSpeed|etaSeconds\(.*instant|instantSpeed\(\).*eta/i.test(engine), false);
-  assert.match(engine, /\(this\.snapshot\.phase === 'copying' \|\| this\.snapshot\.phase === 'retrying'\)/);
+  assert.match(engine, /transferredBytesOf\(this\.snapshot\.items\)/);
+  // 旧的两套速度模型已从引擎移除（不会再有「累计平均 / 有效传输时长」）
+  assert.equal(engine.includes('EtaTracker'), false);
+  assert.equal(engine.includes('instantSpeed'), false);
+  assert.equal(/this\.eta\.update/.test(engine), false);
   const srv = fs.readFileSync(path.join(base, 'sync/ServerProgress.ets'), 'utf8');
   assert.match(srv, /snap\.remainingBytes = remainingBytesOf\(snap\.items\)/);
-  assert.match(srv, /SpeedEstimator\.etaSeconds\(snap\.remainingBytes, avg\)/);
+  assert.match(srv, /snap\.syncedBytes = transferredBytesOf\(snap\.items\)/);
+  assert.equal(srv.includes('SpeedEstimator.etaSeconds(snap.remainingBytes, avg)'), false,
+    '重开快照不再拿累计平均算 ETA（改由 SpeedSampler 填）');
+  const rt = fs.readFileSync(path.join(base, 'ui/Runtime.ets'), 'utf8');
+  assert.match(rt, /sampler\.record\(at, snapshot\.syncedBytes, snapshot\.remainingBytes\)/);
 });
 
 // ---- round 9: reopen is read-only; a run is the only place that scans ----
@@ -1636,7 +1641,7 @@ test('round 12: 桌面卡片 左进度 / 右任务栏 数据绑定来源 (source
   assert.match(card, /@LocalStorageProp\('leftEtaText'\)/);
   assert.match(card, /@LocalStorageProp\('taskRowsJson'\)/);
   assert.match(card, /@LocalStorageProp\('updatedText'\)/);
-  assert.match(card, /this\.dimension === '2\*4' \? 5 : 3/);
+  assert.match(card, /ForEach\(this\.rows\(\),/);
 });
 
 test('round 12: 卡片运行按钮走 App 防重复确认，卡片绝不直接下发; 点进度只读 (source)', () => {
@@ -1681,12 +1686,12 @@ test('round 12: 卡片运行按钮走 App 防重复确认，卡片绝不直接�
   assert.match(ecBody, /molisyncCardAction: 'run', molisyncCardTaskId: taskId/);
 });
 
-test('round 12→18: 版本升 0.3.2（versionCode 100016）', () => {
+test('round 12→19→22: 版本升 0.3.6（versionCode 100020）', () => {
   const app = fs.readFileSync(path.join(__dirname, '../AppScope/app.json5'), 'utf8');
-  assert.match(app, /"versionName": "0\.3\.2"/);
-  assert.match(app, /"versionCode": 100016/);
+  assert.match(app, /"versionName": "0\.3\.6"/);
+  assert.match(app, /"versionCode": 100020/);
   const settings = fs.readFileSync(path.join(base, 'ui/SettingsPage.ets'), 'utf8');
-  assert.match(settings, /0\.3\.2（versionCode 100016）/);
+  assert.match(settings, /0\.3\.6（versionCode 100020）/);
 });
 
 // ============================================================================
@@ -1786,7 +1791,7 @@ test('round 13: card refresh builds per-task progress (percent / synced / total 
 test('round 13: performCardRefresh reads token via dep, queries undone+done (parallel), all-or-nothing', async () => {
   const seen = [];
   const deps = {
-    tokenFor: async (credentialId) => { seen.push('token:' + credentialId); return 'secret-token-value'; },
+    tokenFor: async (credentialId) => { seen.push('token:' + credentialId); return randomUUID(); },
     listTasks: async (address, token, action) => {
       seen.push('list:' + action);
       if (action === 'undone') return [r13Info()];
@@ -1807,7 +1812,7 @@ test('round 13: performCardRefresh reads token via dep, queries undone+done (par
 
   // 任一请求失败 → 整体 reject（调用方保留旧数据并标「更新失败 HH:mm」）
   const badDeps = {
-    tokenFor: async () => 'secret-token-value',
+    tokenFor: async () => randomUUID(),
     listTasks: async (address, token, action) => { throw new Error('network down'); }
   };
   await assert.rejects(() => cardRefresh.performCardRefresh(source, badDeps, 6000));
@@ -1819,18 +1824,13 @@ test('round 13: 卡片刷新按钮在右下角（2x2 + 4x2 都有）、message �
   assert.match(card, /@LocalStorageProp\('refreshDisabled'\)/);
   assert.match(card, /@LocalStorageProp\('refreshNoticeText'\)/);
 
-  // 两种布局都调用 refreshBar（在内容 Row 之后 → 卡片底部）
-  const sq = card.slice(card.indexOf('squareLayout()'), card.indexOf('wideLayout()'));
-  assert.ok(sq.indexOf('this.refreshBar(true)') >= 0, '2x2 也必须有刷新条');
-  assert.ok(sq.indexOf('this.refreshBar(true)') > sq.indexOf('this.taskColumn(true)'));
-  const wide = card.slice(card.indexOf('wideLayout()'), card.indexOf('build()'));
-  assert.ok(wide.indexOf('this.refreshBar(false)') >= 0, '4x2 也必须有刷新条');
-  assert.ok(wide.indexOf('this.refreshBar(false)') > wide.indexOf('this.taskColumn(false)'));
-
-  // refreshBar：提示文本在左，按钮在最后（Row 最右 → 右下角）
+  assert.match(card, /this\.cardLayout\(this\.isCompact\(\)\)/);
+  const column = card.slice(card.indexOf('taskColumn(compact: boolean)'), card.indexOf('cardLayout(compact: boolean)'));
+  assert.ok(column.indexOf('Text(`任务') < column.indexOf('List()'));
+  assert.ok(column.indexOf('List()') < column.indexOf('this.refreshBar(compact)'));
   const bar = card.slice(card.indexOf('refreshBar(compact: boolean)'), card.indexOf('leftBlock(compact: boolean)'));
-  assert.ok(bar.indexOf('this.refreshButton(compact)') > bar.indexOf('Text(this.refreshNoticeText)'));
-  assert.ok(bar.indexOf('.width(\'100%\')') >= 0);
+  assert.ok(bar.indexOf('this.refreshButton(compact)') > bar.indexOf('this.refreshNoticeTextItem(false)'));
+  assert.match(bar, /justifyContent\(FlexAlign.End\)\.alignItems\(VerticalAlign.Center\)/);
 
   // 点击 → postCardAction message（只到 FormExtensionAbility），不是 router / call，不含 enqueue
   const tap = card.slice(card.indexOf('private tapRefresh()'), card.indexOf('refreshButton(compact: boolean)'));
@@ -1926,34 +1926,17 @@ test('round 13 fix: 设置页 / entry/src/main 无「30 分钟 / 定时兜底刷
   assert.deepEqual(hits, []);
 });
 
-test('round 13 fix: 刷新按钮点按区 ≥40×32vp（2x2 / 4x2 都达标），只放大热区不改图标、不占布局高度', () => {
+test('round 13→23: 刷新药丸独立于列表，40vp 热区居中扩展且由底栏预留', () => {
   const card = fs.readFileSync(path.join(base, 'widget/pages/TaskWidgetCard.ets'), 'utf8');
   const btn = card.slice(card.indexOf('refreshButton(compact: boolean)'), card.indexOf('refreshBar(compact: boolean)'));
   assert.ok(btn.length > 0, 'refreshButton builder found');
 
-  // 图标字号保持原样（只放大热区）
-  assert.ok(btn.indexOf('.fontSize(compact ? 11 : 13)') >= 0);
-
-  // 视觉高度不变 → 不额外占布局高度，2x2/2x4 几何与第十三轮一致（不会挤压任务小栏）
-  assert.ok(btn.indexOf('.height(compact ? 22 : 26)') >= 0);
-
-  // 宽度：最小宽 48/56vp，两档都 ≥ 40vp
-  const mW = btn.match(/\.constraintSize\(\{\s*minWidth:\s*compact \? (\d+) : (\d+)\s*\}\)/);
-  assert.ok(mW, 'constraintSize minWidth present');
-  assert.ok(Number(mW[1]) >= 40 && Number(mW[2]) >= 40, 'button width >= 40vp');
-
-  // 热区：100% 宽（≥ 最小宽） × 32vp 高（≥ 32vp）；y=0 → 只向下扩，不会向上盖住「运行」按钮
-  const mH = btn.match(/\.responseRegion\(\{\s*x:\s*0,\s*y:\s*0,\s*width:\s*'100%',\s*height:\s*(\d+)\s*\}\)/);
-  assert.ok(mH, 'responseRegion 100% x 32 present');
-  assert.ok(Number(mH[1]) >= 32, 'hit height >= 32vp');
-  assert.equal(/y:\s*-/.test(btn), false, 'hit area does not extend upward toward run buttons');
-
-  // 2x2（158×158）：158 - 12*2 - 4(gap) - 22(按钮) = 108vp 内容区（与第十三轮手工几何一致，未变小）
-  assert.equal(158 - 12 * 2 - 4 - 22, 108);
-  const sq = card.slice(card.indexOf('squareLayout()'), card.indexOf('wideLayout()'));
-  assert.ok(sq.indexOf('.padding(12)') >= 0);
-  const wide = card.slice(card.indexOf('wideLayout()'), card.indexOf('build()'));
-  assert.ok(wide.indexOf('.padding(16)') >= 0);
+  assert.match(btn, /\.fontSize\(compact \? 12 : 13\)/);
+  assert.match(btn, /\.width\('100%'\)\.height\(this\.rightSpec\(\)\.refreshHeight\)/);
+  assert.match(btn, /\.width\(this\.rightSpec\(\)\.refreshWidth\)\.height\(this\.rightSpec\(\)\.refreshTouchHeight\)\s*\.padding\(0\)\s*\.backgroundColor\(Color\.Transparent\)/);
+  assert.doesNotMatch(btn, /\.responseRegion/);
+  assert.match(card, /height\(this\.rightSpec\(\)\.stackedNoticeHeight \+ this\.rightSpec\(\)\.refreshTouchHeight\)/);
+  assert.match(card, /private refreshNotice\(compact: boolean\)[\s\S]*?失败 \$\{this\.refreshNoticeText\.slice\(clockStart \+ 1\)\}/);
 });
 
 // ============================================================================
@@ -2202,6 +2185,85 @@ test('round 14: 本次运行作用域随运行落盘（dispatchTotal + tids）�
 // ============================================================================
 const cardLayout = load('widget/CardLayout');
 
+function r23CardGeometry(dimension) {
+  const spec = cardLayout.cardRightSpec(dimension);
+  const padding = cardLayout.cardLeftSpec(dimension).outerPadding;
+  const cardHeight = cardLayout.CARD_REFERENCE_HEIGHT_VP;
+  const listTop = padding + spec.titleHeight;
+  const touchBottom = cardHeight - padding;
+  const touchTop = touchBottom - spec.refreshTouchHeight;
+  const listBottom = touchTop - spec.stackedNoticeHeight;
+  return { spec, listTop, listBottom, listHeight: listBottom - listTop, touchTop, touchBottom, cardHeight };
+}
+
+test('round 23: 模拟 0/1/3/4/8 项，两种卡片固定三段，刷新热区与列表/运行按钮隔离', () => {
+  for (const [dimension, expected] of [['2*2', [26, 92, 66, 106, 146]], ['2*4', [30, 102, 72, 102, 142]]]) {
+    const { spec, listTop, listBottom, listHeight, touchTop, touchBottom, cardHeight } = r23CardGeometry(dimension);
+    assert.deepEqual([listTop, listBottom, listHeight, touchTop, touchBottom], expected);
+    assert.equal(spec.titleHeight, 14);
+    assert.equal(listHeight % spec.taskRowHeight, 0, '参考高度的视窗恰好容纳整行');
+    assert.ok(spec.refreshWidth >= 40 && spec.refreshHeight >= 28 && spec.refreshHeight <= 32);
+    assert.equal(spec.refreshTouchHeight, 40);
+    const pillTop = touchTop + (spec.refreshTouchHeight - spec.refreshHeight) / 2;
+    assert.ok(pillTop >= touchTop && pillTop + spec.refreshHeight <= touchBottom);
+    assert.ok(listBottom <= touchTop && touchBottom < cardHeight);
+    for (const [count, expectedVisible] of [[0, 0], [1, 1], [3, 3], [4, 3], [8, 3]]) {
+      const tasks = Array.from({ length: count }, (_, index) => wTask({ taskId: `mock-${index + 1}` }));
+      const data = widget.buildWidgetCard(wInput({ dimension, tasks }));
+      const rows = JSON.parse(data.taskRowsJson);
+      assert.equal(rows.length, count);
+      assert.equal(Math.min(count, Math.floor(listHeight / spec.taskRowHeight)), expectedVisible);
+      const maxOffset = Math.max(0, count * spec.taskRowHeight - listHeight);
+      for (const offset of [0, maxOffset / 2, maxOffset]) {
+        for (const [index] of rows.entries()) {
+          const top = listTop + index * spec.taskRowHeight - offset;
+          const buttonTop = top + (spec.taskRowHeight - spec.taskButtonSize) / 2;
+          const buttonBottom = buttonTop + spec.taskButtonSize;
+          assert.ok(buttonTop >= top && buttonBottom <= top + spec.taskRowHeight);
+          const visibleTop = Math.max(buttonTop, listTop);
+          const visibleBottom = Math.min(buttonBottom, listBottom);
+          if (visibleTop >= visibleBottom) continue;
+          assert.ok(visibleBottom <= touchTop && visibleBottom < cardHeight);
+        }
+      }
+    }
+  }
+});
+
+test('round 23: 4/8 项滚动到底尾行完整可达；原生列表边界、点按与滑动分离 (model + source)', () => {
+  const card = fs.readFileSync(path.join(base, 'widget/pages/TaskWidgetCard.ets'), 'utf8');
+  const list = card.slice(card.indexOf('      List()'), card.indexOf('this.refreshBar(compact)'));
+  assert.match(list, /ForEach\(this\.rows\(\),/);
+  assert.match(list, /ListItem\(\) \{\s*this\.taskRowItem\(row\)\s*\}\s*\.height\(this\.rightSpec\(\)\.taskRowHeight\)/);
+  assert.match(list, /\.layoutWeight\(1\)\.listDirection\(Axis\.Vertical\)\.clip\(true\)/);
+  assert.match(list, /\.edgeEffect\(EdgeEffect\.Spring, \{ alwaysEnabled: false \}\)/);
+  assert.doesNotMatch(list, /slice\(|\.onClick\(|gesture\(|postCardAction\(/);
+  for (const dimension of ['2*2', '2*4']) {
+    const { spec, listHeight } = r23CardGeometry(dimension);
+    for (const count of [4, 8]) {
+      const tasks = Array.from({ length: count }, (_, index) => wTask({ taskId: `mock-${index + 1}` }));
+      const rows = JSON.parse(widget.buildWidgetCard(wInput({ dimension, tasks })).taskRowsJson);
+      const maxOffset = rows.length * spec.taskRowHeight - listHeight;
+      assert.equal(maxOffset, (count - 3) * spec.taskRowHeight);
+      assert.ok((count - 1) * spec.taskRowHeight >= listHeight, '首屏尾行不可见');
+      assert.ok((count - 1) * spec.taskRowHeight - maxOffset >= 0, '到底后尾行顶部在视窗内');
+      assert.equal(count * spec.taskRowHeight - maxOffset, listHeight, '到底后尾行底边完整可见');
+      assert.equal(rows.at(-1).taskId, `mock-${count}`);
+      assert.ok(rows.at(-1).enabled && !rows.at(-1).inProgress);
+    }
+  }
+});
+
+test('round 23: 执行中或暂停的蓝按钮进只读详情，空闲蓝按钮走 App 预检', () => {
+  const card = fs.readFileSync(path.join(base, 'widget/pages/TaskWidgetCard.ets'), 'utf8');
+  const row = card.slice(card.indexOf('taskRowItem(row: WidgetTaskRow)'), card.indexOf('taskColumn(compact: boolean)'));
+  assert.match(row, /\.onClick\(\(\) => this\.tapRow\(row\)\)/);
+  assert.match(row, /\.onClick\(\(\) => this\.tapRun\(row\)\)/);
+  const handler = card.slice(card.indexOf('private tapRow('), card.indexOf('private tapRefresh('));
+  assert.match(handler, /molisyncCardAction: 'open', molisyncCardTaskId: row\.taskId/);
+  assert.match(handler, /if \(row\.inProgress\) \{\s*this\.tapRow\(row\);\s*return;\s*\}\s*if \(!row\.enabled\) return;[\s\S]+molisyncCardAction: 'run', molisyncCardTaskId: row\.taskId/);
+});
+
 test('round 15: 卡片左侧文本行布局约束 —— 六行逐行、基线不交叠、总高度不超卡片（2x2 + 2x4）', () => {
   assert.equal(cardLayout.CARD_REFERENCE_HEIGHT_VP, 158);
   assert.deepEqual(J(cardLayout.CARD_LEFT_ROW_KEYS), ['title', 'percent', 'progress', 'file', 'eta', 'hint']);
@@ -2245,7 +2307,7 @@ test('round 15: 卡片左侧文本行布局约束 —— 六行逐行、基线�
   assert.ok(c.percentFont < w.percentFont);
 });
 
-test('round 15: TaskWidgetCard 左侧六行逐行排版（字号/行高来自 CardLayout），长文件名省略不撑高，右栏/刷新位置不变 (source)', () => {
+test('round 15: TaskWidgetCard 保持左侧六行排版与高度预算，长文件名省略不撑高 (source)', () => {
   const card = fs.readFileSync(path.join(base, 'widget/pages/TaskWidgetCard.ets'), 'utf8');
   const left = card.slice(card.indexOf('leftBlock(compact: boolean)'), card.indexOf('taskRowItem(row: WidgetTaskRow)'));
   for (const prop of ['titleFont', 'percentFont', 'progressHeight', 'fileFont', 'etaFont', 'hintFont']) {
@@ -2272,17 +2334,10 @@ test('round 15: TaskWidgetCard 左侧六行逐行排版（字号/行高来自 Ca
   }
   assert.equal(/#(?:fff|ffffff|000|000000)\b/i.test(left), false, 'no hard-coded black/white text');
 
-  // 宽版移除顶部独立标题行（为六行腾高度）；右栏 & 右下角刷新位置不变
-  const wide = card.slice(card.indexOf('wideLayout()'), card.indexOf('build()'));
-  assert.equal(wide.includes("Text('茉莉同步')"), false);
-  assert.ok(wide.indexOf('this.taskColumn(false)') >= 0);
-  assert.ok(wide.indexOf('this.refreshBar(false)') > wide.indexOf('this.taskColumn(false)'));
-  const sq = card.slice(card.indexOf('squareLayout()'), card.indexOf('wideLayout()'));
-  assert.ok(sq.indexOf('this.refreshBar(true)') > sq.indexOf('this.taskColumn(true)'));
-  // 右侧任务小栏与刷新按钮的既有几何 / 点击没动
-  assert.ok(card.includes('.height(compact ? 22 : 26)'));
-  assert.ok(card.includes('.constraintSize({ minWidth: compact ? 48 : 56 })'));
-  assert.ok(card.includes(".responseRegion({ x: 0, y: 0, width: '100%', height: 32 })"));
+  const layout = card.slice(card.indexOf('cardLayout(compact: boolean)'), card.indexOf('build()'));
+  assert.match(layout, /this\.leftBlock\(compact\)/);
+  assert.match(layout, /\.padding\(\{ bottom: this\.leftSpec\(\)\.sectionGap \+ this\.leftSpec\(\)\.refreshBarHeight \}\)/);
+  assert.match(layout, /\.padding\(this\.leftSpec\(\)\.outerPadding\)/);
   assert.match(card, /@LocalStorageProp\('leftEtaShortText'\)/);
 });
 
@@ -2832,63 +2887,236 @@ test('round 17: 通知根因回归 —— publish 不再吞错、成功才记已
 // Round 18: 速度曲线真数据 + 首次打开主动请求通知授权（0.3.2）
 // ============================================================================
 
-test('round 18: SpeedSampler —— 相邻采样字节差/时间差 = 瞬时；已完成字节/已用时 = 平均', () => {
+// ============================================================================
+// Round 22: 速度曲线 / 速度口径修正（0.3.5）
+// ============================================================================
+
+test('round 22: SpeedSampler 基线 —— 首次观测 167MB 不产生速度点；第二观测 10MB/1s → ~10MB/s', () => {
   const sp = load('sync/SpeedSampler');
   assert.equal(sp.SPEED_SAMPLE_WINDOW_MS, 180000);
   const MiB = 1024 * 1024;
   const s = new sp.SpeedSampler();
-  // 第 1 次采样：还没有瞬时速度（不再凭 1 个点画假线）
-  const r1 = s.record(1000, 0, 1000);
-  assert.equal(r1.hasInstant, false);
-  assert.equal(r1.instant, 0);
-  assert.equal(r1.samples, 1);
-  assert.equal(r1.avg, 0);
-  // 第 2 次：瞬时 = (bytes2-bytes1)/(t2-t1)，平均 = 已完成字节 / 已用时
-  const r2 = s.record(2000, 10 * MiB, 1000);
-  assert.equal(r2.hasInstant, true);
-  assert.equal(r2.instant, 10 * MiB);        // 10MiB / 1s
-  assert.equal(r2.avg, 10 * MiB);            // 10MiB / 1s
-  // 平稳：同样是 10MiB/s
-  const r3 = s.record(3000, 20 * MiB, 1000);
-  assert.equal(r3.instant, 10 * MiB);
-  assert.equal(r3.avg, Math.round(20 * MiB / 2));
-  // 停滞（这次字节没增加）→ 瞬时明确 = 0（不是 —），hasInstant 仍为 true
-  const r4 = s.record(4000, 20 * MiB, 1000);
-  assert.equal(r4.hasInstant, true);
-  assert.equal(r4.instant, 0);
-  assert.equal(r4.avg, Math.round(20 * MiB / 3));
-  // 同时间戳重复上报不制造 0 时间差假样本
-  const before = s.sampleCount();
-  const dup = s.record(4000, 20 * MiB, 1000);
-  assert.equal(s.sampleCount(), before);
-  assert.equal(dup.hasInstant, true);
-  // reset → 从新采样开始
+  // 截图同款：第一次看到时累计已传 167 MB —— 只做基线，绝不能变成 186 MB/s 的尖峰
+  const first = s.record(1000, 167 * MiB, 4000 * MiB);
+  assert.equal(first.accepted, false);
+  assert.equal(first.reason, 'baseline');
+  assert.equal(first.hasInstant, false);
+  assert.equal(first.instant, 0);
+  assert.equal(first.samples, 0, '首次观测只做基线，不产生速度点');
+  assert.equal(s.sampleCount(), 0);
+  // 第二次观测：+10 MB / 1 秒 → 约 10 MB/s
+  const second = s.record(2000, 177 * MiB, 4000 * MiB);
+  assert.equal(second.accepted, true);
+  assert.equal(second.instant, 10 * MiB);
+  assert.equal(second.avg, 10 * MiB);
+  assert.equal(second.samples, 1);
+  assert.ok(second.instant < 20 * MiB, '没有 186 MB/s 尖峰');
+  assert.ok(second.peak <= 10 * MiB, '峰值也来自平滑后的瞬时');
+  // 第 3 个点仍稳定 10MB/s
+  const third = s.record(3000, 187 * MiB, 4000 * MiB);
+  assert.equal(third.instant, 10 * MiB);
+  assert.equal(third.avg, 10 * MiB);
+  assert.equal(third.sufficient, true);
+  assert.equal(s.pointsCopy().length, 2);
+  // 重开 App（reset）→ 曲线从新采样开始
   s.reset();
   assert.equal(s.sampleCount(), 0);
-  assert.equal(s.record(5000, 0, 5000).hasInstant, false);
-  // 窗口裁剪：只留近 3 分钟（超窗的最旧点被丢掉）
-  const w = new sp.SpeedSampler();
-  w.record(0, 0, 0);
-  w.record(1000, 1, 0);
-  w.record(2000, 2, 0);
-  w.record(200000, 3, 0);
-  assert.ok(w.sampleCount() <= 2 + 1, '近 3 分钟窗口外的旧点被裁掉');
-  assert.equal(w.ticksCopy()[0].at, 2000);
+  assert.equal(s.record(5000, 0, 100).hasInstant, false);
+  // 重进详情 / 暂停后再继续（breakSegment）→ 保留已画曲线，下一次观测只当新基线
+  const b = new sp.SpeedSampler();
+  b.record(0, 0, 1000 * MiB);
+  b.record(1000, 10 * MiB, 1000 * MiB);
+  assert.equal(b.sampleCount(), 1);
+  b.breakSegment();
+  assert.equal(b.sampleCount(), 1, '曲线历史保留');
+  assert.equal(b.record(2000, 20 * MiB, 1000 * MiB).reason, 'baseline');
+  const after = b.record(3000, 30 * MiB, 1000 * MiB);
+  assert.equal(after.accepted, true);
+  assert.equal(b.pointsCopy()[1].gap, true, '重置基线后的第一个点 → 断线');
 });
 
-test('round 18: SpeedSampler 平滑防尖峰 —— 单次暴涨先封顶，不至于把曲线拉成针', () => {
+test('round 22: SpeedSampler 长间隔/回退/不可能增量 → 丢弃 + 重置基线 + 断线（不画尖峰）', () => {
   const sp = load('sync/SpeedSampler');
   const MiB = 1024 * 1024;
   const s = new sp.SpeedSampler();
-  s.record(1000, 0, 1000);
-  const base = s.record(2000, 1 * MiB, 1000);
-  assert.equal(base.instant, 1 * MiB);
-  // 下一秒突然 +99MiB（原始 99MiB/s）→ 封顶为上次平滑值的 4 倍后再 EMA
-  const spike = s.record(3000, 100 * MiB, 1000);
-  assert.ok(spike.instant < 99 * MiB, '尖峰被平滑/封顶');
-  assert.ok(spike.instant > 1 * MiB, '还是往上走，但不是针');
-  assert.ok(spike.instant <= Math.round(1 * MiB * 0.6 + 4 * MiB * 0.4) + 1);
+  s.record(0, 0, 1000 * MiB);
+  s.record(1000, 10 * MiB, 1000 * MiB);         // 正常 10MB/s
+  // 长间隔 120s：累计跳增 200MB 也不能除成速度
+  const gap = s.record(121000, 210 * MiB, 1000 * MiB);
+  assert.equal(gap.accepted, false);
+  assert.equal(gap.reason, 'gap');
+  assert.equal(gap.samples, 1, '丢弃后不增加速度点');
+  assert.equal(gap.gap, true);
+  // 新段第一个点 → gap=true（断线），速度用新基线的真实增量
+  const n = s.record(122000, 220 * MiB, 1000 * MiB);
+  assert.equal(n.accepted, true);
+  assert.equal(s.pointsCopy()[1].gap, true);
+  assert.equal(n.instant, 10 * MiB);
+  // 字节回退 → 丢弃，不产生负速度
+  const back = s.record(123000, 200 * MiB, 1000 * MiB);
+  assert.equal(back.accepted, false);
+  assert.equal(back.reason, 'backward');
+  assert.ok(back.instant >= 0 && back.avg >= 0, '不产生负速度');
+  assert.equal(s.sampleCount(), 2, '回退采样被丢弃，不新增点');
+  // 回退后的下一次正常观测 → 新段断线
+  const after = s.record(124000, 210 * MiB, 1000 * MiB);
+  assert.equal(after.accepted, true);
+  assert.equal(s.pointsCopy()[s.pointsCopy().length - 1].gap, true);
+  // 增量 > 本次剩余总量 → 不可能增量，丢弃
+  const jump = s.record(125000, 2000 * MiB, 100 * MiB);
+  assert.equal(jump.accepted, false);
+  assert.equal(jump.reason, 'jump');
+  // 同一毫秒重复上报 / 间隔 < 0.5s 的重复快照 → 忽略（不制造假样本）
+  const cnt = s.sampleCount();
+  assert.equal(s.record(125000, 2000 * MiB, 100 * MiB).reason, 'same-time');
+  assert.equal(s.record(125100, 2001 * MiB, 100 * MiB).reason, 'too-close');
+  assert.equal(s.sampleCount(), cnt);
 });
+
+test('round 22: 稳定 10 MB/s → 瞬时与近 3 分钟滚动平均都收敛 ~10 MB/s，纵轴不被撑到 100+', () => {
+  const sp = load('sync/SpeedSampler');
+  const MiB = 1024 * 1024;
+  const s = new sp.SpeedSampler();
+  s.record(0, 0, 10000 * MiB);
+  let last = null;
+  for (let i = 1; i <= 60; i++) last = s.record(i * 1000, i * 10 * MiB, 10000 * MiB);
+  assert.equal(last.sufficient, true);
+  assert.ok(Math.abs(last.instant - 10 * MiB) / MiB < 0.01, '瞬时 ≈ 10 MB/s');
+  assert.ok(Math.abs(last.avg - 10 * MiB) / MiB < 0.01, '近 3 分钟滚动平均 ≈ 10 MB/s');
+  const pts = s.pointsCopy();
+  const axisMax = ringModel.speedAxisMax(pts);
+  assert.ok(axisMax >= 10 * MiB * 1.2, '纵轴留 20% 边距');
+  assert.ok(axisMax < 100 * MiB, '纵轴绝不被撑到 100+ MB/s: ' + axisMax);
+  assert.ok(Math.abs(ringModel.speedCurvePeak(pts) - 10 * MiB) / MiB < 0.01, '峰值 = 平滑瞬时峰值');
+  // 3 分钟窗口：超过 180s 的最旧点被裁掉，滚动平均只看窗口内
+  const w = new sp.SpeedSampler();
+  w.record(0, 0, 100000 * MiB);
+  w.record(1000, 10 * MiB, 100000 * MiB);
+  w.record(2000, 20 * MiB, 100000 * MiB);
+  w.record(200000, 20 * MiB, 100000 * MiB);   // 198s 后仍 20MB（停滞）
+  assert.ok(w.pointsCopy().every((p) => 200000 - p.at <= 180000), '只保留近 3 分钟的点');
+});
+
+test('round 22: 百分比整数跳变 / 文件完成切换 / 跳过 / 暂停继续 → 无负速度、无重复计数', () => {
+  const sp = load('sync/SpeedSampler');
+  const MiB = 1024 * 1024;
+  const items = [
+    { status: 'copying', size: 523.09 * MiB, progress: 32 },  // 167.4MB
+    { status: 'waiting', size: 300 * MiB, progress: 0 },
+    { status: 'skipped', size: 999 * MiB, progress: 0 }
+  ];
+  const b0 = speed.transferredBytesOf(items);
+  assert.ok(Math.abs(b0 - 167.4 * MiB) < 0.1 * MiB);
+  // 百分比整数跳变 32 → 33（+5.23MB，Δ=14s）
+  items[0].progress = 33;
+  const b1 = speed.transferredBytesOf(items);
+  assert.ok(b1 > b0);
+  const s = new sp.SpeedSampler();
+  s.record(0, b0, 500 * MiB);
+  const j = s.record(14000, b1, 500 * MiB);
+  assert.equal(j.accepted, true);
+  assert.ok(j.instant >= 0 && j.avg >= 0, '百分比跳变不产生负速度');
+  // 文件完成切换：当前文件 100% 同步 + 下一个文件开始 → 已传输只加一次
+  items[0].status = 'synced'; items[0].progress = 100;
+  items[1].status = 'copying'; items[1].progress = 2;   // 6MB
+  const b2 = speed.transferredBytesOf(items);
+  assert.equal(b2, Math.round(523.09 * MiB + 0.02 * 300 * MiB), '已完成只算一次 + 进行中按百分比');
+  const sw = s.record(28000, b2, 500 * MiB);
+  assert.equal(sw.accepted, true);
+  assert.ok(sw.instant >= 0);
+  // 跳过文件：把 999MB 的 skipped 改成 synced 会多算 → 说明 skipped 没被计入
+  const withSkippedSynced = items.map((i) => Object.assign({}, i));
+  withSkippedSynced[2].status = 'synced';
+  assert.ok(speed.transferredBytesOf(withSkippedSynced) > b2, 'skipped 原本确实没计入');
+  assert.equal(speed.transferredBytesOf(items), b2);
+  // 暂停 → breakSegment → 再继续：不产生负速度
+  s.breakSegment();
+  const paused = s.record(30000, b2, 500 * MiB);
+  assert.equal(paused.reason, 'baseline');
+  const resumed = s.record(44000, b2 + 2 * MiB, 500 * MiB);
+  assert.equal(resumed.accepted, true);
+  assert.ok(resumed.instant >= 0 && resumed.avg >= 0);
+  assert.equal(s.pointsCopy()[s.sampleCount() - 1].gap, true, '暂停/继续后断线');
+});
+
+test('round 22: 截图同场景模拟 —— 首点只做基线；峰值/平均/瞬时回到真实量级，不再 186 MB/s', () => {
+  const sp = load('sync/SpeedSampler');
+  const MiB = 1024 * 1024;
+  const s = new sp.SpeedSampler();
+  const remaining = 368000 * MiB;        // 截图里 19.59 MB/s × 5h13m 隐含的总剩余量级
+  // 第 1 次看到：已传 167 MB（523.09MB × 32%）→ 只当基线
+  const base = s.record(0, 167 * MiB, remaining);
+  assert.equal(base.reason, 'baseline');
+  assert.equal(base.samples, 0);
+  // 之后 13 个点，间隔 14 秒（截图：13 个点 / 近 3 分钟），平均 0.8 MB/s 的真实速率
+  let last = base;
+  for (let i = 1; i <= 13; i++) last = s.record(i * 14000, 167 * MiB + i * 11.2 * MiB, remaining);
+  const pts = s.pointsCopy();
+  assert.equal(pts.length, 13);
+  assert.ok(Math.abs(last.avg - 0.8 * MiB) / MiB < 0.05, '滚动平均 ≈ 0.8 MB/s');
+  assert.ok(Math.abs(last.instant - 0.8 * MiB) / MiB < 0.05, '瞬时 ≈ 0.8 MB/s');
+  assert.ok(ringModel.speedCurvePeak(pts) < 5 * MiB, '峰值不再是 186 MB/s');
+  const axis = ringModel.speedAxisMax(pts);
+  assert.ok(axis < 20 * MiB, '纵轴不再是 191 MB/s: ' + axis);
+  assert.ok(ringModel.speedSampleIntervalMs(pts) === 14000, '采样间隔文案 = 实际 14 秒');
+  // ETA = 剩余 ÷ 滚动平均；该量级下 > 24 小时 → 诚实显示「估算中」（不会拿 19.59 算 5h13m）
+  const eta = speed.etaSeconds(remaining, last.avg);
+  assert.equal(eta, speed.ETA_UNKNOWN);
+  assert.equal(speed.formatEta(eta), '估算中');
+  // 若剩余在 24 小时内，则 ETA 严格等于 剩余 ÷ 滚动平均
+  const remain2 = 8000 * MiB;
+  assert.equal(speed.etaSeconds(remain2, last.avg), Math.ceil(remain2 / last.avg));
+});
+
+test('round 22: 曲线断线 / 3 分钟真实横轴 / 纵轴留边距 / 标签不裁切（source + model）', () => {
+  const MiB = 1024 * 1024;
+  const samples = [
+    { at: 0, avg: 1 * MiB, now: 1 * MiB, gap: false },
+    { at: 10000, avg: 2 * MiB, now: 2 * MiB, gap: false },
+    { at: 20000, avg: 3 * MiB, now: 3 * MiB, gap: true },
+    { at: 30000, avg: 4 * MiB, now: 4 * MiB, gap: false }
+  ];
+  // 横轴固定为最近 3 分钟（windowMs）→ 按真实时间戳映射，越界裁到边
+  const pts = ringModel.speedChartPoints(samples, 300, 70, 'now', 5 * MiB, 180000);
+  assert.equal(pts.length, 4);
+  assert.ok(pts[0].x >= 0 && pts[0].x <= 300);
+  assert.equal(pts[3].x, 300, '最新点贴右边');
+  assert.ok(pts[0].x < pts[1].x && pts[1].x < pts[2].x);
+  // gap 从 sample 传到点（页面据此 moveTo 断线）
+  assert.equal(pts[2].gap, true);
+  assert.equal(pts[1].gap, false);
+  // 纵轴上限按 max(now, avg) × 1.2 取整
+  const ax = ringModel.speedAxisMax(samples);
+  assert.ok(ax >= 4 * MiB * 1.2);
+  assert.equal(ax, ringModel.niceSpeedAxisMax(4 * MiB * 1.2));
+  // 峰值只取平滑瞬时（now），不取 avg
+  assert.equal(ringModel.speedCurvePeak(samples), 4 * MiB);
+  const prog = fs.readFileSync(path.join(base, 'ui/ProgressPage.ets'), 'utf8');
+  assert.match(prog, /const peak = speedCurvePeak\(this\.speedSamples\)/);
+  assert.match(prog, /const axisMax = speedAxisMax\(this\.speedSamples\)/);
+  assert.match(prog, /speedChartPoints\(this\.speedSamples, plotW, plotH, 'avg', axisMax, SPEED_WINDOW_MS\)/);
+  assert.match(prog, /avgPts\[i\]\.gap === true/);
+  assert.match(prog, /nowPts\[i\]\.gap === true/);
+  assert.match(prog, /const top = 14;/);
+  assert.match(prog, /const bottom = h - 6;/);
+  assert.match(prog, /ctx\.fillText\(formatSpeedMBps\(ticks\[i\]\), 0, ty\)/);
+  assert.match(prog, /ctx\.fillText\(`峰值 \$\{formatSpeedMBps\(peak\)\}`, w, top \/ 2\)/);
+  // 峰值只标一次：说明文字里不再重复「峰值 ...」
+  const capLine = prog.split('\n').find((l) => l.includes('真实采样 ${this.speedSamples.length} 个点'));
+  assert.ok(capLine !== undefined);
+  assert.equal(capLine.includes('峰值'), false, '峰值标注只在 Canvas 里出现一次');
+  assert.ok(capLine.includes('约每 ${this.speedIntervalText()} 1 次'), '采样数文字与真实间隔一致');
+  // 旧说法「每 1 秒采样」不再出现
+  assert.equal(prog.includes('每 1 秒采样'), false);
+  assert.match(prog, /近3分钟平均/);
+  assert.match(prog, /近3分平均/);
+  // 纵轴刻度文案按 MB/s
+  assert.match(prog, /formatSpeedMBps\(ticks\[i\]\)/);
+});
+
+// ============================================================================
+// Round 18 原有：通知授权 / 曲线模型 / 采样器（第二十二轮已按新口径改写）
+// ============================================================================
 
 test('round 18: 曲线数据点 / 纵轴刻度 / 峰值 / MB/s 单位', () => {
   const MiB = 1024 * 1024;
@@ -2905,12 +3133,13 @@ test('round 18: 曲线数据点 / 纵轴刻度 / 峰值 / MB/s 单位', () => {
   assert.equal(ticks[0], 0);
   assert.equal(ticks[2], axisMax);
   assert.equal(ringModel.speedAxisTicks(0).length, 0);
-  // 峰值 = avg / now 两段折线的最大值
+  // 峰值 = 平滑瞬时（now）的最大值
   const samples = [
     { at: 1000, avg: 1 * MiB, now: 0.5 * MiB },
     { at: 2000, avg: 2 * MiB, now: 1.5 * MiB }
   ];
-  assert.equal(ringModel.speedCurvePeak(samples), 2 * MiB);
+  assert.equal(ringModel.speedCurvePeak(samples), 1.5 * MiB);
+  assert.equal(ringModel.speedAxisMax(samples) >= 2 * MiB * 1.2, true);
   assert.equal(ringModel.hasEnoughSpeedData(samples), true);
   assert.equal(ringModel.hasEnoughSpeedData(samples.slice(0, 1)), false);
   // 用纵轴上界（而不是峰值）做映射：两个点都在画布内，且双线各自有 2 个点
@@ -2925,7 +3154,6 @@ test('round 18: 曲线数据点 / 纵轴刻度 / 峰值 / MB/s 单位', () => {
   assert.equal(ringModel.speedChartPoints(samples.slice(0, 1), 200, 70, 'avg', axisMax).length, 0);
 
   const prog = fs.readFileSync(path.join(base, 'ui/ProgressPage.ets'), 'utf8');
-  assert.match(prog, /niceSpeedAxisMax\(peak\)/);
   assert.match(prog, /speedAxisTicks\(axisMax\)/);
   assert.match(prog, /speedCurvePeak\(this\.speedSamples\)/);
   assert.match(prog, /formatSpeedMBps\(ticks\[i\]\)/);
@@ -2937,13 +3165,16 @@ test('round 18: 曲线数据点 / 纵轴刻度 / 峰值 / MB/s 单位', () => {
   assert.match(prog, /if \(v <= 0\) return '0 MB\/s'/, '停滞显示 0 而不是 —');
   assert.match(prog, /runtime\.speedSamplesFor\(id\)\.slice\(\)/);
 
-  // Runtime 每次轮询真的采样（时间 + 已完成字节），不再把服务器快照的瞬时固定写 0
+  // Runtime 每次轮询真的采样（单调时钟 + 已完成字节），首次只做基线
   const rt = fs.readFileSync(path.join(base, 'ui/Runtime.ets'), 'utf8');
-  assert.match(rt, /sampler\.record\(at, snapshot\.syncedBytes, snapshot\.startedAt\)/);
+  assert.match(rt, /systemDateTime\.getUptime\(systemDateTime\.TimeType\.STARTUP\)/);
+  assert.match(rt, /sampler\.record\(at, snapshot\.syncedBytes, snapshot\.remainingBytes\)/);
   assert.match(rt, /snapshot\.speedNow = r\.hasInstant \? r\.instant : 0/);
   assert.match(rt, /snapshot\.speedAvg = r\.avg/);
   assert.match(rt, /resetSpeedSampling\(task\.id\)/);
   assert.match(rt, /resetSpeedSampling\(taskId: string\): void/);
+  assert.match(rt, /beginSpeedSession\(taskId: string\): void/);
+  assert.match(rt, /r\.sufficient \? SpeedEstimator\.etaSeconds\(snapshot\.remainingBytes, r\.avg\) : ETA_UNKNOWN/);
   // 通知里的速度与详情页同一个 snapshot 口径（formatSpeed 共用）
   assert.match(notifModel.buildProgressNotification({
     taskId: 't', taskName: 'n', phase: 'copying', active: true, paused: false, percent: 50,
@@ -3009,8 +3240,8 @@ test('round 18: 首开（及升级后首次）主动请求通知授权 —— �
   assert.ok(idx.indexOf('runtime.onAppLaunch()') < idx.indexOf('runtime.refreshAllTaskProgress()'));
   assert.match(rt, /if \(this\.notifyPermissionState !== 'granted'\) this\.setNotifyPermissionState\('asking'\)/);
   const appVersion = load('model/AppVersion');
-  assert.equal(appVersion.APP_VERSION_NAME, '0.3.2');
-  assert.equal(appVersion.APP_VERSION_CODE, 100016);
+  assert.equal(appVersion.APP_VERSION_NAME, '0.3.6');
+  assert.equal(appVersion.APP_VERSION_CODE, 100020);
 });
 
 test('round 18: 通知发布记录 + 首开标记真实落盘（假 Preferences 重开验证）', async () => {
@@ -3038,4 +3269,461 @@ test('round 18: 通知发布记录 + 首开标记真实落盘（假 Preferences 
   // 重开读到 0.3.2 → 同一版本不再自动弹；落盘的记录 → 设置页显示「最近一次通知发布：成功 · …」
   assert.equal(notifModel.shouldRequestNotificationOnLaunch(false, '0.3.2', reopened.notifyLaunchPromptVersion), false);
   assert.match(notifModel.notifyResultText(reopened.notifyLastResult), /成功/);
+});
+
+// ============================================================================
+// Round 19: 新图标（白底蓝青茉莉花 + 同步箭头）+ 改名 Moli List（0.3.4）
+// ============================================================================
+const zlib19 = require('node:zlib');
+
+function pngInfo19(rel) {
+  const buf = fs.readFileSync(path.join(__dirname, '..', rel));
+  assert.deepEqual([...buf.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], rel + ' 必须是 PNG');
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20), bitDepth: buf[24], colorType: buf[25], buf };
+}
+
+function decodePng19(rel) {
+  const info = pngInfo19(rel);
+  const buf = info.buf;
+  let pos = 8; const idat = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const tag = buf.toString('ascii', pos + 4, pos + 8);
+    if (tag === 'IDAT') idat.push(buf.subarray(pos + 8, pos + 8 + len));
+    pos += 12 + len;
+    if (tag === 'IEND') break;
+  }
+  assert.equal(info.bitDepth, 8, rel + ' 8-bit');
+  const bpp = info.colorType === 6 ? 4 : 3;
+  assert.ok(info.colorType === 2 || info.colorType === 6, rel + ' RGB/RGBA');
+  const raw = zlib19.inflateSync(Buffer.concat(idat));
+  const stride = info.width * bpp;
+  let p = 0; let prev = Buffer.alloc(stride); const rows = [];
+  for (let y = 0; y < info.height; y++) {
+    const filter = raw[p++];
+    const line = Buffer.from(raw.subarray(p, p + stride)); p += stride;
+    if (filter === 1) { for (let i = bpp; i < stride; i++) line[i] = (line[i] + line[i - bpp]) & 255; }
+    else if (filter === 2) { for (let i = 0; i < stride; i++) line[i] = (line[i] + prev[i]) & 255; }
+    else if (filter === 3) {
+      for (let i = 0; i < stride; i++) {
+        const left = i >= bpp ? line[i - bpp] : 0;
+        line[i] = (line[i] + ((left + prev[i]) >> 1)) & 255;
+      }
+    } else if (filter === 4) {
+      for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? line[i - bpp] : 0; const b = prev[i]; const c = i >= bpp ? prev[i - bpp] : 0;
+        const pp = a + b - c; const pa = Math.abs(pp - a); const pb = Math.abs(pp - b); const pc = Math.abs(pp - c);
+        const pr = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+        line[i] = (line[i] + pr) & 255;
+      }
+    }
+    rows.push(line); prev = line;
+  }
+  return { width: info.width, height: info.height, colorType: info.colorType, bpp, rows };
+}
+
+function px19(img, x, y) {
+  const r = img.rows[y]; const i = x * img.bpp;
+  return img.colorType === 6 ? [r[i], r[i + 1], r[i + 2], r[i + 3]] : [r[i], r[i + 1], r[i + 2]];
+}
+
+function walkSrc19(dir, out = []) {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkSrc19(p, out);
+    else if (/\.(ets|json|json5)$/.test(ent.name)) out.push(p);
+  }
+  return out;
+}
+
+test('round 19: 改名 Moli List —— 应用显示名 / 卡片名 / 关于页 / 通知标题 / 设置页品牌', () => {
+  const appJson = JSON.parse(fs.readFileSync(path.join(__dirname, '../AppScope/app.json5'), 'utf8'));
+  assert.equal(appJson.app.bundleName, 'com.molisync.app', '包名不变（覆盖安装、数据不丢）');
+  assert.equal(appJson.app.versionName, '0.3.6');
+  assert.equal(appJson.app.versionCode, 100020);
+  assert.equal(appJson.app.icon, '$media:layered_image');
+  assert.equal(appJson.app.label, '$string:app_name');
+
+  const appStrings = JSON.parse(fs.readFileSync(path.join(__dirname, '../AppScope/resources/base/element/string.json'), 'utf8')).string;
+  assert.equal(appStrings.find((s) => s.name === 'app_name').value, 'Moli List');
+  const entryStrings = JSON.parse(fs.readFileSync(path.join(__dirname, '../entry/src/main/resources/base/element/string.json'), 'utf8')).string;
+  const sm = Object.fromEntries(entryStrings.map((s) => [s.name, s.value]));
+  assert.equal(sm.EntryAbility_label, 'Moli List', '桌面应用显示名');
+  assert.equal(sm.widget_display_name, 'Moli List · 任务卡片', '桌面卡片名');
+  for (const k of ['module_desc', 'EntryAbility_desc', 'EntryAbility_label', 'widget_display_name', 'EntryFormAbility_label', 'EntryFormAbility_desc']) {
+    assert.ok(sm[k].includes('Moli List'), k + ' 应是 Moli List 品牌');
+  }
+  for (const s of [...appStrings, ...entryStrings]) assert.equal(s.value.includes('茉莉'), false, '旧中文名不再出现在资源里: ' + s.name);
+
+  const settings = fs.readFileSync(path.join(base, 'ui/SettingsPage.ets'), 'utf8');
+  assert.match(settings, /Text\('Moli List'\)/);
+  assert.match(settings, /版本 0\.3\.6（versionCode 100020）· 包名 com\.molisync\.app/);
+  assert.equal(settings.includes('茉莉同步'), false, '设置页不再出现旧品牌');
+  assert.match(settings, /Text\('Moli List · 任务卡片（2×2 \/ 2×4）'\)/);
+  assert.match(settings, /找到「Moli List」/);
+
+  const notif = fs.readFileSync(path.join(base, 'model/NotificationModel.ets'), 'utf8');
+  assert.match(notif, /title: `Moli List · \$\{taskName\}`/);
+  assert.equal(notif.includes('茉莉同步'), false);
+  assert.equal(logExport.EXPORT_HEADER, 'Moli List · 操作日志导出');
+
+  // 全量用户可见源码（entry/src/main + AppScope）不再出现旧中文品牌
+  for (const f of [...walkSrc19(path.join(__dirname, '../entry/src/main')), ...walkSrc19(path.join(__dirname, '../AppScope'))]) {
+    assert.equal(fs.readFileSync(f, 'utf8').includes('茉莉'), false, '旧品牌残留: ' + f);
+  }
+});
+
+test('round 19: 新图标资源 —— 1024 分层前景/背景 + 各尺寸 PNG 存在且符合规范', () => {
+  for (const dir of ['AppScope/resources/base/media', 'entry/src/main/resources/base/media']) {
+    const layered = JSON.parse(fs.readFileSync(path.join(__dirname, '..', dir, 'layered_image.json'), 'utf8'));
+    assert.equal(layered['layered-image'].background, '$media:background');
+    assert.equal(layered['layered-image'].foreground, '$media:foreground');
+
+    const bg = decodePng19(dir + '/background.png');
+    assert.equal(bg.width, 1024); assert.equal(bg.height, 1024);
+    assert.equal(bg.colorType, 2, '背景必须为不透明 RGB（无 alpha 通道）');
+    assert.deepEqual(px19(bg, 0, 0), [255, 255, 255], '白底');
+    assert.deepEqual(px19(bg, 512, 512), [255, 255, 255], '白底');
+    assert.deepEqual(px19(bg, 1023, 1023), [255, 255, 255], '白底 (无透明内边距)');
+
+    const fg = decodePng19(dir + '/foreground.png');
+    assert.equal(fg.width, 1024); assert.equal(fg.height, 1024);
+    assert.equal(fg.colorType, 6, '前景必须为透明底 RGBA');
+    assert.equal(px19(fg, 0, 0)[3], 0, '前景四角透明');
+    assert.equal(px19(fg, 1023, 1023)[3], 0);
+    const c = px19(fg, 512, 512);
+    assert.equal(c[3], 255, '中心不透明');
+    assert.ok(c[2] > 150 && c[1] > 100 && c[0] < 80, '中心是蓝青茉莉花（不是旧绿色图标）: ' + c);
+    // 主体在安全区内（不贴边、不被圆角裁切），且没有拉伸（源图 bbox 817x806 等比保留）
+    let minx = 9999, miny = 9999, maxx = -1, maxy = -1;
+    for (let y = 0; y < 1024; y++) {
+      for (let x = 0; x < 1024; x++) {
+        if (fg.rows[y][x * 4 + 3] > 0) {
+          if (x < minx) minx = x; if (x > maxx) maxx = x;
+          if (y < miny) miny = y; if (y > maxy) maxy = y;
+        }
+      }
+    }
+    assert.ok(minx >= 64 && miny >= 64 && maxx <= 960 && maxy <= 960, '前景主体在安全区内: ' + [minx, miny, maxx, maxy]);
+    assert.ok(Math.abs((maxx - minx) / (maxy - miny) - 817 / 806) < 0.03, '前景未拉伸（宽高比与源图一致）');
+  }
+  assert.ok(fs.readFileSync(path.join(__dirname, '../AppScope/resources/base/media/foreground.png'))
+    .equals(fs.readFileSync(path.join(__dirname, '../entry/src/main/resources/base/media/foreground.png'))), 'AppScope 与 entry 前景一致');
+  assert.ok(fs.readFileSync(path.join(__dirname, '../AppScope/resources/base/media/background.png'))
+    .equals(fs.readFileSync(path.join(__dirname, '../entry/src/main/resources/base/media/background.png'))), 'AppScope 与 entry 背景一致');
+
+  // 各尺寸：启动页 / 关于页 / 多尺寸资源（小尺寸清晰：浅色底 + 蓝青主体）
+  for (const s of [48, 72, 96, 128, 192, 256, 512]) {
+    const info = pngInfo19('entry/src/main/resources/base/media/' + (s === 256 ? 'app_icon.png' : `app_icon_${s}.png`));
+    assert.equal(info.width, s); assert.equal(info.height, s); assert.equal(info.colorType, 2);
+  }
+  for (const s of [48, 72, 96, 128, 192, 256, 512]) {
+    const info = pngInfo19('docs/icon-assets/icon-' + s + '.png');
+    assert.equal(info.width, s); assert.equal(info.height, s);
+  }
+  const st = pngInfo19('entry/src/main/resources/base/media/startIcon.png');
+  assert.equal(st.width, 256); assert.equal(st.height, 256);
+  const small = decodePng19('entry/src/main/resources/base/media/app_icon_48.png');
+  assert.deepEqual(px19(small, 0, 0), [255, 255, 255], '48 小尺寸无黑边');
+  const centerSmall = px19(small, 24, 24);
+  assert.ok(centerSmall[2] > 120 && centerSmall[0] < 120, '48 小尺寸主体仍是蓝青色');
+
+  const moduleJson = JSON.parse(fs.readFileSync(path.join(__dirname, '../entry/src/main/module.json5'), 'utf8'));
+  const ab = moduleJson.module.abilities[0];
+  assert.equal(ab.icon, '$media:layered_image', '应用图标用新分层图标');
+  assert.equal(ab.startWindowIcon, '$media:startIcon');
+  const form = moduleJson.module.extensionAbilities.find((e) => e.name === 'EntryFormAbility');
+  assert.equal(form.icon, '$media:layered_image', '桌面卡片（FormExtensionAbility）图标也用新分层图标');
+  const settings = fs.readFileSync(path.join(base, 'ui/SettingsPage.ets'), 'utf8');
+  assert.match(settings, /Image\(\$r\('app\.media\.app_icon'\)\)/, '关于页使用新图标');
+});
+
+test('round 19: 上架准备自查 —— 权限只留必需、隐私文案（Token 只存本机）、版本 0.3.6', () => {
+  const moduleJson = JSON.parse(fs.readFileSync(path.join(__dirname, '../entry/src/main/module.json5'), 'utf8'));
+  const perms = moduleJson.module.requestPermissions.map((p) => p.name).sort();
+  assert.deepEqual(perms, ['ohos.permission.INTERNET', 'ohos.permission.VIBRATE'],
+    '只保留必需权限：INTERNET（访问用户配置的 OpenList 服务器）+ VIBRATE（轻触反馈，可关）');
+  const raw = fs.readFileSync(path.join(__dirname, '../entry/src/main/module.json5'), 'utf8');
+  assert.equal(raw.includes('GET_NETWORK_INFO'), false, '未使用的 GET_NETWORK_INFO 已删除');
+  assert.equal(raw.includes('KEEP_BACKGROUND_RUNNING'), false);
+  assert.equal(raw.includes('backgroundModes'), false);
+
+  const settings = fs.readFileSync(path.join(base, 'ui/SettingsPage.ets'), 'utf8');
+  assert.match(settings, /token 只存本机/i, '隐私文案写明 Token 只存本机');
+  assert.match(settings, /不写日志/);
+  assert.match(settings, /不上传第三方/);
+  assert.match(settings, /不随日志导出/);
+  assert.match(settings, /INTERNET/);
+  assert.match(settings, /VIBRATE/);
+  assert.match(settings, /不申请存储、相机、麦克风、位置、通讯录等权限/);
+
+  const appVersion = load('model/AppVersion');
+  assert.equal(appVersion.APP_VERSION_NAME, '0.3.6');
+  assert.equal(appVersion.APP_VERSION_CODE, 100020);
+});
+
+test('round 20: 首次启动隐私弹窗 —— 同意前不联网；关于页有隐私政策入口与联系邮箱', () => {
+  const privacy = load('model/PrivacyModel');
+  assert.equal(privacy.PRIVACY_POLICY_VERSION, '2026-12-25');
+  assert.equal(privacy.PRIVACY_CONTACT_EMAIL, 'Aa270970@163.com');
+  assert.equal(privacy.needsPrivacyConsent(''), true, '从没同意过要弹窗');
+  assert.equal(privacy.needsPrivacyConsent('2025-01-01'), true, '旧版本同意要重新弹窗');
+  assert.equal(privacy.needsPrivacyConsent(privacy.PRIVACY_POLICY_VERSION), false);
+  assert.equal(privacy.privacyAllowsNetwork(''), false, '同意前不允许联网');
+  assert.equal(privacy.privacyAllowsNetwork('2025-01-01'), false);
+  assert.equal(privacy.privacyAllowsNetwork(privacy.PRIVACY_POLICY_VERSION), true);
+  assert.ok(privacy.PRIVACY_CONSENT_SUMMARY.some((l) => l.includes('不会联网')));
+  assert.ok(privacy.PRIVACY_CONSENT_SUMMARY.some((l) => l.includes('Aa270970@163.com')));
+  for (const kw of ['隐私政策', '权限', '不收集', 'Token']) {
+    assert.ok(privacy.PRIVACY_SECTIONS.some((s) => (s.title + s.body).includes(kw)), '隐私政策包含 ' + kw);
+  }
+  assert.ok(privacy.PRIVACY_POLICY_TITLE.includes('Moli List'));
+  assert.equal(JSON.stringify(privacy.PRIVACY_SECTIONS).includes('茉莉'), false, '隐私政策用新品牌名');
+
+  const indexSrc = fs.readFileSync(path.join(base, 'pages/Index.ets'), 'utf8');
+  // 首次启动：未同意 → 只显示弹窗并 return，绝不调用 onAppLaunch / refreshAllTaskProgress
+  const gate = indexSrc.match(/if \(needsPrivacyConsent\(runtime\.store\.privacyConsentVersion\)\) \{[\s\S]*?\n      \}/);
+  assert.ok(gate, 'Index 启动时先判断隐私同意');
+  assert.equal(gate[0].includes('onAppLaunch'), false, '未同意分支不启动联网流程');
+  assert.equal(gate[0].includes('refreshAllTaskProgress'), false);
+  assert.match(gate[0], /this\.showPrivacy = true/);
+  assert.match(gate[0], /return;/);
+  // 同意后 → 落盘 + 放开闸门 + 继续启动流程
+  assert.match(indexSrc, /runtime\.store\.savePrivacyConsent\(PRIVACY_POLICY_VERSION\)/);
+  assert.match(indexSrc, /runtime\.markPrivacyConsented\(PRIVACY_POLICY_VERSION\)/);
+  assert.match(indexSrc, /this\.startAfterPrivacyConsent\(\)/);
+  // 不同意 → 退出，不联网
+  assert.match(indexSrc, /ctx\.terminateSelf\(\)/);
+  // 弹窗在 build 里显示
+  assert.match(indexSrc, /if \(this\.showPrivacy\) \{\s*this\.privacyConsentDialog\(\)/);
+  // 全文件里 onAppLaunch / refreshAllTaskProgress 只出现在同意之后才调用的 startAfterPrivacyConsent 里
+  assert.equal((indexSrc.match(/runtime\.onAppLaunch\(\)/g) || []).length, 1);
+  assert.ok(indexSrc.indexOf('private startAfterPrivacyConsent') < indexSrc.indexOf('runtime.onAppLaunch()'));
+  assert.equal((indexSrc.match(/runtime\.refreshAllTaskProgress\(\)/g) || []).length, 1);
+  assert.ok(indexSrc.indexOf('private startAfterPrivacyConsent') < indexSrc.indexOf('runtime.refreshAllTaskProgress()'));
+
+  // Runtime 闸门：三个自动联网入口都在最前面拦截未同意
+  const runtimeSrc = fs.readFileSync(path.join(base, 'ui/Runtime.ets'), 'utf8');
+  assert.match(runtimeSrc, /privacyConsentVersion: string = '';/);
+  assert.match(runtimeSrc, /hasPrivacyConsent\(\): boolean \{ return !needsPrivacyConsent\(this\.privacyConsentVersion\); \}/);
+  assert.match(runtimeSrc, /markPrivacyConsented\(version: string\): void/);
+  const gateCount = (runtimeSrc.match(/if \(!this\.hasPrivacyConsent\(\)\) return;/g) || []).length;
+  assert.ok(gateCount >= 3, '至少 onAppForeground / refreshAllTaskProgress / onAppLaunch 三处闸门，实际 ' + gateCount);
+  for (const fn of ['onAppForeground', 'refreshAllTaskProgress', 'onAppLaunch']) {
+    const at = runtimeSrc.indexOf('async ' + fn + '(');
+    assert.ok(at >= 0, fn);
+    assert.ok(runtimeSrc.slice(at, at + 200).includes('if (!this.hasPrivacyConsent()) return;'), fn + ' 入口先查隐私同意');
+  }
+
+  // 桌面卡片（独立进程）手动刷新同样先读同意版本
+  const formSrc = fs.readFileSync(path.join(base, 'entryformability/EntryFormAbility.ets'), 'utf8');
+  assert.match(formSrc, /PrivacyStore\.readConsentVersion\(this\.context\)/);
+  assert.match(formSrc, /if \(needsPrivacyConsent\(v\)\)/);
+  assert.ok(formSrc.indexOf('PrivacyStore.readConsentVersion') < formSrc.indexOf('beginManualRefreshNow(formId'));
+  const storeSrc = fs.readFileSync(path.join(base, 'data/PrivacyStore.ets'), 'utf8');
+  assert.match(storeSrc, /const CONSENT_KEY: string = 'privacyConsentVersion'/);
+
+  // 关于页：隐私政策入口 + 联系邮箱
+  const settings = fs.readFileSync(path.join(base, 'ui/SettingsPage.ets'), 'utf8');
+  assert.match(settings, /查看隐私政策/);
+  assert.match(settings, /PRIVACY_CONTACT_EMAIL/);
+  assert.match(settings, /privacyPolicySheet/);
+  assert.match(settings, /showPrivacyPolicy = true/);
+  assert.equal(settings.includes('茉莉'), false);
+
+  // 权限：只剩必需的两个，且 reason 具体（非空、非占位）、usedScene 明确
+  const moduleJson = JSON.parse(fs.readFileSync(path.join(__dirname, '../entry/src/main/module.json5'), 'utf8'));
+  const strings = JSON.parse(fs.readFileSync(path.join(__dirname, '../entry/src/main/resources/base/element/string.json'), 'utf8')).string;
+  const sm = Object.fromEntries(strings.map((s) => [s.name, s.value]));
+  assert.equal(moduleJson.module.requestPermissions.length, 2);
+  for (const p of moduleJson.module.requestPermissions) {
+    assert.ok(p.reason && p.reason.startsWith('$string:'), p.name + ' 有 reason 资源');
+    const reason = sm[p.reason.replace('$string:', '')];
+    assert.ok(reason && reason.length >= 10, p.name + ' reason 具体');
+    assert.equal(/待补充|TODO|占位/.test(reason), false);
+    assert.ok(p.usedScene && Array.isArray(p.usedScene.abilities) && p.usedScene.abilities.length > 0, p.name + ' usedScene');
+    assert.equal(p.usedScene.when, 'inuse', p.name + ' when inuse');
+  }
+  assert.ok(sm.permission_reason_internet.includes('OpenList'), 'INTERNET reason 说明用途');
+  assert.ok(sm.permission_reason_vibrate.includes('轻触反馈'), 'VIBRATE reason 说明用途');
+});
+
+test('round 20: 发布签名配置可切换（release 默认 / debug 保留），签名材料与口令不进仓库', () => {
+  const root = path.join(__dirname, '..');
+  const bp = JSON.parse(fs.readFileSync(path.join(root, 'build-profile.json5'), 'utf8'));
+  const product = bp.app.products.find((p) => p.name === 'default');
+  assert.equal(product.signingConfig, 'release', '默认产品用发布签名');
+  assert.equal(product.output.artifactName, 'MoliList-v0.3.6-release');
+  assert.deepEqual(bp.app.buildModeSet.map((m) => m.name), ['debug', 'release']);
+
+  const ignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
+  for (const pat of ['.sign/', '.signing/', '*.p12', '*.cer', '*.p7b', '*password*']) {
+    assert.ok(ignore.includes(pat), '.gitignore 包含 ' + pat);
+  }
+
+  assert.deepEqual(bp.app.signingConfigs, [], '公开配置不得嵌入本地签名材料');
+  assert.ok(ignore.includes('scripts/prepare_local_signing.cjs'));
+  for (const dir of ['.sign', '.signing']) {
+    const folder = path.join(root, dir);
+    if (!fs.existsSync(folder)) continue;
+    for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const stat = fs.statSync(path.join(entry.parentPath, entry.name));
+      assert.equal(stat.mode & 0o077, 0, '本地签名文件只对本人可读');
+    }
+  }
+
+  const skip = new Set(['.git', 'node_modules', 'oh_modules', '.hvigor', '.hvigor-user', 'build', '.signing', '.sign', 'docs', 'tests']);
+  const found = [];
+  (function walk(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (skip.has(e.name)) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (/\.(p12|pfx|cer|crt|p7b|csr|pem|key|jks|keystore|mobileprovision)$/i.test(e.name)) found.push(full);
+    }
+  })(root);
+  assert.deepEqual(found, [], '源码树不得出现签名材料文件');
+});
+
+// ============================================================================
+// Round 21: 上架自检 UX 整改（0.3.4）
+//   ① 全仓 SymbolGlyph 实际宽/高 ≥ 12vp 静态审计（按 SDK 字形 advance 比例）
+//   ② 全仓可滑动容器都设置官方 edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
+// ============================================================================
+
+// 用 SDK HMSymbolVF.ttf 的 hmtx advance 实测（unitsPerEm = 1000）：
+//   chevron_left / chevron_right: advance 500 → 实际宽 = fontSize × 0.5，高 = fontSize
+//   本轮用到的其它 sys.symbol.*: advance 1000 → 实际宽 = 高 = fontSize
+// 0.3.3 云测抓到「SymbolGlyph 实际尺寸 7×14 vp」就是 chevron_right fontSize 14 → 7×14。
+const R21_NARROW_GLYPH_RATIO = { chevron_left: 0.5, chevron_right: 0.5 };
+// 白名单：本轮没有保留任何 < 12vp 的 SymbolGlyph（没有纯装饰点豁免）。
+// 将来若要保留，必须逐条 { file, control, reason } 写明理由。
+const R21_ICON_SIZE_WHITELIST = [];
+
+function r21EtsFiles() {
+  const out = [];
+  (function walk(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith('.ets')) out.push(p);
+    }
+  })(base);
+  return out;
+}
+
+// 从 openIndex 处的 '(' 开始，返回平衡括号内的文本。
+function r21ParenBody(src, openIndex) {
+  let depth = 0;
+  for (let i = openIndex; i < src.length; i++) {
+    if (src[i] === '(') depth++;
+    else if (src[i] === ')') { depth--; if (depth === 0) return src.slice(openIndex + 1, i); }
+  }
+  return '';
+}
+
+// 扫出所有 SymbolGlyph：符号名、fontSize（含三元取最小）、估算实际宽。
+function r21ScanSymbolGlyphs() {
+  const found = [];
+  for (const file of r21EtsFiles()) {
+    const src = fs.readFileSync(file, 'utf8');
+    const re = /SymbolGlyph\s*\(/g;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      const open = m.index + m[0].length - 1;
+      const callBody = r21ParenBody(src, open);
+      const close = open + callBody.length + 1; // index of the closing ')'
+      const rest = src.slice(close + 1).split('\n');
+      let chain = rest[0];
+      for (let k = 1; k < rest.length; k++) {
+        if (rest[k].trim().startsWith('.')) chain += '\n' + rest[k];
+        else break;
+      }
+      const fsm = chain.match(/\.fontSize\s*\(/);
+      let minFontSize = 16; // SymbolGlyph 未设 fontSize 默认 16fp
+      if (fsm) {
+        const body = r21ParenBody(chain, fsm.index + fsm[0].length - 1);
+        const nums = (body.match(/\d+(?:\.\d+)?/g) || []).map(Number);
+        if (nums.length > 0) minFontSize = Math.min(...nums);
+      }
+      const names = [...callBody.matchAll(/sys\.symbol\.([A-Za-z0-9_]+)/g)].map((x) => x[1]);
+      let ratio = 1;
+      for (const n of names) if (R21_NARROW_GLYPH_RATIO[n] !== undefined) ratio = Math.min(ratio, R21_NARROW_GLYPH_RATIO[n]);
+      found.push({
+        file: path.relative(path.join(__dirname, '..'), file),
+        line: src.slice(0, m.index).split('\n').length,
+        names,
+        minFontSize,
+        width: Number((minFontSize * ratio).toFixed(2)),
+        ratio
+      });
+    }
+  }
+  return found;
+}
+
+test('round 21: 全仓 SymbolGlyph 实际宽/高 ≥ 12vp（按 SDK 字形 advance 比例），无白名单豁免', () => {
+  const glyphs = r21ScanSymbolGlyphs();
+  assert.ok(glyphs.length >= 100, '扫到 SymbolGlyph 数量: ' + glyphs.length);
+  assert.equal(R21_ICON_SIZE_WHITELIST.length, 0, '本轮白名单为空：没有保留 <12vp 的图标/装饰点');
+  for (const w of R21_ICON_SIZE_WHITELIST) assert.ok(w.reason && w.reason.length >= 4, '白名单必须逐条写理由');
+
+  const bad = glyphs.filter((g) => g.minFontSize < 12 - 1e-9 || g.width < 12 - 1e-9);
+  assert.deepEqual(bad, [], '存在宽或高 < 12vp 的 SymbolGlyph: ' + JSON.stringify(bad));
+
+  // 云测抓到的 7×14vp 控件 = 同步任务首页 serverCard 的「管理 >」chevron_right。
+  // 现在必须 fontSize 24（chevron_right advance 0.5 → 12×24）。
+  const tasks = fs.readFileSync(path.join(base, 'ui/TasksPage.ets'), 'utf8');
+  assert.match(tasks, /'管理'[^\n]*\n\s*SymbolGlyph\(\$r\('sys\.symbol\.chevron_right'\)\)\.fontSize\(24\)/,
+    'serverCard「管理」右侧 chevron 已放大到 12×24');
+  assert.equal(/chevron_right'\)\)\.fontSize\((1[0-9]|2[0-3])\)/.test(tasks), false, 'TasksPage 不再有 <24 的 chevron_right');
+
+  // 所有 chevron_left / chevron_right 都不得再出现 fontSize < 24
+  for (const g of glyphs) {
+    if (g.names.includes('chevron_left') || g.names.includes('chevron_right')) {
+      assert.ok(g.minFontSize >= 24, `${g.file}:${g.line} chevron fontSize=${g.minFontSize} 应 ≥ 24（宽 0.5×）`);
+    }
+  }
+});
+
+test('round 21: 全仓可滑动容器都设置官方 edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })', () => {
+  const files = r21EtsFiles();
+  const counts = [];
+  for (const file of files) {
+    const src = fs.readFileSync(file, 'utf8');
+    const cont = (src.match(/\b(?:Scroll|List|Grid|WaterFlow)\s*\(/g) || []).length;
+    if (cont === 0) continue;
+    const edge = (src.match(/\.edgeEffect\(EdgeEffect\.Spring, \{ alwaysEnabled: false \}\)/g) || []).length;
+    counts.push({ file: path.relative(path.join(__dirname, '..'), file), cont, edge });
+    assert.equal(edge, cont, '可滑动容器数量与 edgeEffect 数一致: ' + file);
+    assert.equal(/edgeEffect\(\s*EdgeEffect\.None/.test(src), false, '不得显式设 EdgeEffect.None: ' + file);
+    assert.equal(/alwaysEnabled:\s*true/.test(src), false, 'content 不足一屏时不开启假滚动: ' + file);
+    // 不自创回弹动画、不逐帧喂滚动进度
+    assert.equal(/onScrollFrameBegin|scrollBy\(|onScroll\(/.test(src), false, '未自创滚动补偿: ' + file);
+  }
+  const card = counts.find(count => count.file.endsWith('/widget/pages/TaskWidgetCard.ets'));
+  assert.equal(card?.cont, 1, '第二十三轮卡片新增一个 List');
+  const app = counts.filter(count => count !== card);
+  assert.equal(app.reduce((total, count) => total + count.cont, 0), 13, '保留 App 内 13 个原有可滑动容器');
+  assert.equal(app.length, 11, 'App 内仍涉及 11 个文件');
+
+  // 云测警告项的两个页面必须显式设置
+  const te = fs.readFileSync(path.join(base, 'ui/TaskEditor.ets'), 'utf8');
+  assert.equal((te.match(/\bScroll\s*\(/g) || []).length, 1, '新建任务页有 1 个 Scroll');
+  assert.match(te, /\.layoutWeight\(1\)\.scrollBar\(BarState\.Off\)\s*\n\s*\.edgeEffect\(EdgeEffect\.Spring, \{ alwaysEnabled: false \}\)/,
+    '新建任务 Scroll 已设 edgeEffect');
+  const st = fs.readFileSync(path.join(base, 'ui/SettingsPage.ets'), 'utf8');
+  assert.equal((st.match(/\bScroll\s*\(/g) || []).length, 2, '设置页有 2 个 Scroll（主页面 + 隐私政策 sheet）');
+  assert.equal((st.match(/\.edgeEffect\(EdgeEffect\.Spring, \{ alwaysEnabled: false \}\)/g) || []).length, 2,
+    '设置页两个 Scroll 都设 edgeEffect');
+  assert.match(st, /\.width\('100%'\)\.height\('100%'\)\.scrollBar\(BarState\.Off\)\s*\n\s*\.edgeEffect\(EdgeEffect\.Spring, \{ alwaysEnabled: false \}\)/,
+    '设置主页全屏 Scroll 已设 edgeEffect');
+
+  // 可滑动容器若伴随 Refresh 下拉刷新，需有独立刷新按钮（alwaysEnabled:false 时短内容下拉刷新按官方不生效）
+  for (const f of ['ui/BrowsePage.ets', 'ui/FolderPicker.ets', 'ui/ProgressPage.ets']) {
+    const s = fs.readFileSync(path.join(base, f), 'utf8');
+    assert.match(s, /Refresh\(\{ refreshing: \$\$this\.refreshing \}\)/, f + ' 有 Refresh');
+    assert.match(s, /arrow_clockwise/, f + ' 有手动刷新按钮兜底');
+  }
 });

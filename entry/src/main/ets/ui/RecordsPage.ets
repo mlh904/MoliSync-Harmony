@@ -76,7 +76,7 @@ export struct RecordsPage {
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text('进行中 · 服务器').fontSize(11).fontColor('#3E7BFA')
           .padding({ left: 8, right: 8, top: 3, bottom: 3 }).borderRadius(10).backgroundColor('#143E7BFA')
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.icon_tertiary')])
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).fontColor([$r('sys.color.icon_tertiary')])
       }.width('100%')
       Text(`${card.percent}% · ${card.currentFile.length > 0 ? card.currentFile : `${card.synced}/${card.total} 完成`}`)
         .fontSize(12).fontColor($r('sys.color.font_secondary')).width('100%')
@@ -95,7 +95,7 @@ export struct RecordsPage {
         Text(view.name).fontSize(15).fontWeight(600).fontColor($r('sys.color.font_primary')).layoutWeight(1)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(`${view.progress}%`).fontSize(12).fontColor($r('sys.color.font_secondary'))
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.icon_tertiary')])
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).fontColor([$r('sys.color.icon_tertiary')])
       }.width('100%')
       Text(view.srcPath.length > 0 ? `${view.srcPath} → ${view.dstPath}` : 'OpenList 服务器复制任务')
         .fontSize(11).fontColor($r('sys.color.font_tertiary')).width('100%')
@@ -114,7 +114,7 @@ export struct RecordsPage {
         SymbolGlyph(resultIcon(record.result)).fontSize(16).fontColor([resultColor(record.result)])
         Text(resultLabel(record.result)).fontSize(11).fontColor(resultColor(record.result))
           .padding({ left: 8, right: 8, top: 3, bottom: 3 }).borderRadius(10).backgroundColor('#148A8F98')
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.icon_tertiary')])
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).fontColor([$r('sys.color.icon_tertiary')])
       }.width('100%')
       Text(`${formatTime(record.startedAt)} · 用时 ${formatDuration(record.durationMs)}`).fontSize(12)
         .fontColor($r('sys.color.font_secondary')).width('100%')
@@ -181,6 +181,7 @@ export struct RecordsPage {
             ListItem() { this.recordCard(record) }
           }, (record: RunRecord) => record.id)
         }.layoutWeight(1).width('100%').margin({ top: 4 }).scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
       }
     }
     .width('100%').height('100%')

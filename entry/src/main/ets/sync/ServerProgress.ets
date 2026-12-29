@@ -10,7 +10,7 @@
 import { TaskInfo, describeTaskStatus } from '../api/OpenListTypes';
 import { SyncTask, RunItem, RunSnapshot, ServerTaskBinding, ServerTaskView, ActiveRunState, RunScope, emptySnapshot, cloneSnapshot } from '../model/Models';
 import { normalizeDirPath, baseName } from './SyncPlanner';
-import { SpeedEstimator, ETA_UNKNOWN, remainingBytesOf } from './SpeedEstimator';
+import { ETA_UNKNOWN, remainingBytesOf, transferredBytesOf } from './SpeedEstimator';
 
 export interface ParsedCopyName {
   srcPath: string;
@@ -140,14 +140,13 @@ function itemFromInfo(relPath: string, fallbackSize: number, info: TaskInfo): Ru
 
 function recount(snap: RunSnapshot): void {
   let synced = 0; let skipped = 0; let failed = 0; let partial = 0;
-  let totalBytes = 0; let doneBytes = 0; let current: RunItem | undefined = undefined;
+  let totalBytes = 0; let current: RunItem | undefined = undefined;
   for (const item of snap.items) {
-    if (item.status === 'synced') { synced++; doneBytes += item.size; }
+    if (item.status === 'synced') { synced++; }
     else if (item.status === 'skipped') { skipped++; }
     else if (item.status === 'failed' || item.status === 'canceled') { failed++; }
     else if (item.status === 'copying') {
       partial += clampProgress(item.progress) / 100;
-      doneBytes += item.size * clampProgress(item.progress) / 100;
       if (current === undefined) current = item;
     }
     if (item.status !== 'skipped') totalBytes += item.size;
@@ -160,7 +159,8 @@ function recount(snap: RunSnapshot): void {
   snap.percent = snap.total > 0 ? Math.round(((synced + skipped + failed + partial) / snap.total) * 100) : 0;
   if (snap.percent > 100) snap.percent = 100;
   snap.totalBytes = totalBytes;
-  snap.syncedBytes = Math.round(doneBytes);
+  // 第二十二轮：已传输字节统一用 transferredBytesOf（跳过不计、已完成只算一次、进行中按百分比折算）。
+  snap.syncedBytes = transferredBytesOf(snap.items);
   snap.remainingBytes = remainingBytesOf(snap.items);
   if (current !== undefined) {
     snap.currentFile = baseName(current.relPath);
@@ -270,21 +270,14 @@ function buildSnapshotFromMatches(task: SyncTask, matches: ServerTaskMatch[],
     snap.phase = snap.items.some((i: RunItem): boolean => i.status === 'copying') ? 'copying' : 'waiting';
   }
 
-  // 速度 / 预计时间：重开时只有服务器给的累计进度，用「已完成字节 / 已用时间」估平均速度并明确标注「估算」。
-  // 第八轮：总剩余量 = 所有等待文件 + 进行中未传部分；只用平均速度算 ETA（服务器没有瞬时速度）。
+  // 第二十二轮：重开时不能再拿「已传字节 ÷ 已用时间」的累计平均当速度（它会被首点污染）。
+  // 这里只把速度字段清零并标「估算」，真正的速度 / ETA 由 Runtime.recordSpeedSample 的
+  // SpeedSampler 口径统一填（首次观测只当基线 → 「采样中 / 估算中」）。
   snap.speedEstimated = true;
   snap.etaAt = now;
-  const elapsedSec = snap.startedAt > 0 ? (now - snap.startedAt) / 1000 : 0;
-  if (snap.syncedBytes > 0 && elapsedSec >= 1) {
-    const avg = Math.round(snap.syncedBytes / elapsedSec);
-    snap.speedAvg = avg;
-    snap.speedNow = 0; // 服务器快照没有瞬时速度样本：只展示平均，瞬时显示「—」
-    snap.etaSeconds = SpeedEstimator.etaSeconds(snap.remainingBytes, avg);
-  } else {
-    snap.speedAvg = 0;
-    snap.speedNow = 0;
-    snap.etaSeconds = ETA_UNKNOWN;
-  }
+  snap.speedAvg = 0;
+  snap.speedNow = 0;
+  snap.etaSeconds = ETA_UNKNOWN;
 
   snap.logs = [];
   snap.logs.push({ time: now, level: 'info',

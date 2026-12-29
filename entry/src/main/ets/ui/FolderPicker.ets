@@ -151,13 +151,14 @@ export struct FolderPicker {
                 SymbolGlyph($r('sys.symbol.folder_fill')).fontSize(22).fontColor([$r('sys.color.icon_emphasize')])
                 Text(entry.name).fontSize(15).fontColor($r('sys.color.font_primary')).layoutWeight(1)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('sys.color.icon_tertiary')])
+                SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).fontColor([$r('sys.color.icon_tertiary')])
               }.width('100%').height(48).padding({ left: 12, right: 12 })
                 .backgroundColor($r('sys.color.comp_background_secondary')).borderRadius(12)
                 .onClick(() => { this.load(this.child(entry.name)); })
             }
           }, (entry: FsEntry) => this.path + '/' + entry.name)
         }.width('100%').height('100%').scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
       }
       .layoutWeight(1).width('100%').margin({ top: 8 })
       .onRefreshing(() => { this.forceRefresh(); })

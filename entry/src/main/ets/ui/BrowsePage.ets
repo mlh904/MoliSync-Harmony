@@ -286,7 +286,7 @@ export struct BrowsePage {
                       .fontSize(11).fontColor($r('sys.color.font_tertiary')).width('100%')
                   }.layoutWeight(1).alignItems(HorizontalAlign.Start)
                   if (entry.isDir) {
-                    SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('sys.color.icon_tertiary')])
+                    SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).fontColor([$r('sys.color.icon_tertiary')])
                   }
                 }.width('100%').height(54).padding({ left: 8, right: 8 })
                   .onClick(() => {
@@ -300,6 +300,7 @@ export struct BrowsePage {
               }
             }, (entry: FsEntry) => this.path + '/' + entry.name + '/' + entry.size + '/' + this.typeFilter + this.sortKey + this.sortAsc + this.query)
           }.layoutWeight(1).width('100%').margin({ top: 8 }).scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
         }
           }.width('100%').height('100%')
         }
@@ -355,6 +356,7 @@ export struct BrowsePage {
           ListItem() { this.taskChoiceRow(task) }
         }, (task: SyncTask) => task.id + ':' + task.sourcePath + ':' + task.targetPath)
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
     }
     .width('100%').height('100%').padding(16)
   }
